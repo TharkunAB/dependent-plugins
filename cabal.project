@@ -2,6 +2,8 @@ packages:
   dependent-obs-eq
   dependent-liquid-haskell-plugin
   dependent-eqsat
+  dependent-ott
+  dependent-xtt
 
 -- Temporary git source for cfta:egraph (Data.CFTA.EGraph.Proof and
 -- Data.CFTA.SlottedEGraph from TharkunAB/cfta main).

@@ -1,10 +1,12 @@
 # dependent-plugins
 
-This repository hosts the typechecker plugin monorepo for Dependent Haskell (`TharkunAB/dependent-ghc`), organized as three top-level Cabal packages:
+This repository hosts the typechecker and type-evaluation plugin monorepo for Dependent Haskell (`TharkunAB/dependent-ghc`), organized as five top-level Cabal packages:
 
 - **`dependent-obs-eq`** (`dependent-obs-eq/`): observational-equivalence and counterexample-refutation typechecker plugin (`Dependent.Plugin.ObsEq`) and combinator library (`Dependent.ObsEq`). It discharges algebraic consequences of Given equalities via Knuth-Bendix completion, refutes false stuck equalities with shrunk counterexamples, evaluates strong three-valued Kleene approximations over total and partial inputs, and discharges explicit observational-equivalence witnesses.
 - **`dependent-liquid-haskell-plugin`** (`dependent-liquid-haskell-plugin/`): Liquid Haskell refinement and proof bridge (`Dependent.Plugin.Liquid`, `Dependent.Liquid`, `Dependent.Liquid.ProofCombinators`). It discharges explicit equality and refinement obligations during typechecking and verifies them with Liquid Haskell's termination checker, Proof by Logical Evaluation (PLE), and Z3 through `liquidhaskell-boot` and `liquid-fixpoint`.
 - **`dependent-eqsat`** (`dependent-eqsat/`): equality-saturation typechecker plugin (`Dependent.Plugin.EqSat`), law-registration and proof-witness library (`Dependent.EqSat`), and binder-aware higher-order equality solver (`Dependent.EqSat.HigherOrder`). It combines sorted e-graphs (`Data.CFTA.EGraph`), proof-producing congruence closure (`Data.CFTA.EGraph.Proof`), and slotted e-graphs (`Data.CFTA.SlottedEGraph`) to emit pure System FC coercions (`strict-fc`) and zero-`UnivCo` Core proof terms (`EqSatProof`).
+- **`dependent-ott`** (`dependent-ott/`): Observational Type Theory (OTT) equality library (`Dependent.OTT`) and GHC `typeEvalPlugin` + `tcPlugin` (`Dependent.Plugin.OTT`). It provides structural `ObsEq` (`newtype` over `ObsEqRep`) with definitional function extensionality (`funext`), observational isomorphisms (`ObsIso`), `typeEvalPlugin` reduction for arbitrary user-defined algebraic datatypes, `ObsEqRep Type`, and `Coe` regularity/structural coercion, plus totality-gated transport (`substObs`, `castObs`), term coercion (`coe`), and UIP (`obsUip`) under the POPL 2006 fast-and-loose moral contract.
+- **`dependent-xtt`** (`dependent-xtt/`): Exact Type Theory (XTT) path library (`Dependent.XTT`) and GHC `typeEvalPlugin` + `tcPlugin` (`Dependent.Plugin.XTT`). It provides the exact cubical interval `I`, syntactic type lines (`EvalLine`), homogeneous and dependent paths (`Path`, `PathP`) with definitional function extensionality (`funExtPath`), `typeEvalPlugin` evaluation of `PathAt`, `PathPAt`, and `CoeI` regularity/structural coercion, plus totality-gated boundary-sensitive exactness / UIP (`pathUip`, `pathPUip`, bare `p ~# q`), path transport (`substPath`, `castPath`), and line coercion (`coePath`) under the POPL 2006 fast-and-loose moral contract.
 
 ## Packages and modules
 
@@ -13,6 +15,8 @@ This repository hosts the typechecker plugin monorepo for Dependent Haskell (`Th
 | `dependent-obs-eq` | `Dependent.ObsEq`, `Dependent.Plugin.ObsEq` |
 | `dependent-liquid-haskell-plugin` | `Dependent.Liquid`, `Dependent.Liquid.ProofCombinators`, `Dependent.Plugin.Liquid` |
 | `dependent-eqsat` | `Dependent.EqSat`, `Dependent.EqSat.HigherOrder`, `Dependent.Plugin.EqSat` |
+| `dependent-ott` | `Dependent.OTT`, `Dependent.Plugin.OTT` |
+| `dependent-xtt` | `Dependent.XTT`, `Dependent.Plugin.XTT` |
 
 ## Building and testing
 

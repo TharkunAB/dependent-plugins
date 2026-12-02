@@ -1,0 +1,83 @@
+cabal-version: 3.4
+name: dependent-refined
+version: 0.1.0.0
+synopsis: Native Liquid Types library and Z3/Spacer GHC plugin for Dependent Haskell
+description:
+  @dependent-refined@ provides a native Liquid Types library ('Dependent.Refined')
+  and companion four-layer GHC plugin ('Dependent.Plugin.Refined') built directly
+  on Dependent Haskell (@-XDependentTypes@), GHC's @SourceTable@ and
+  @TotalityInfo@ metadata, and Z3 (SMT-LIB2 + Spacer CHC), with zero
+  @liquidhaskell-boot@ dependency.
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Dependent Types, Compiler Plugins
+build-type: Simple
+extra-source-files:
+  test/fixtures/NegChcLoop.hs
+
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-refined
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules:
+    Dependent.Plugin.Refined
+    Dependent.Plugin.Refined.Totality
+    Dependent.Refined
+
+  other-modules:
+    Dependent.Plugin.Refined.CoreChc
+    Dependent.Plugin.Refined.Smt
+    Dependent.Plugin.Refined.TcPlugin
+    Dependent.Plugin.Refined.Translate
+    Dependent.Plugin.Refined.TypeEval
+    Dependent.Refined.Primitives
+
+  build-depends:
+    base >=4.20 && <5,
+    bytestring >=0.11 && <0.13,
+    containers >=0.6 && <0.9,
+    directory >=1.3 && <1.4,
+    filepath >=1.4 && <1.6,
+    ghc >=10.1 && <10.3,
+    liquid-fixpoint >=0.9.6 && <1,
+    mtl >=2.2 && <2.4,
+    smtlib-backends >=0.3 && <1,
+    text >=2.0 && <2.2,
+    unordered-containers >=0.2 && <0.3,
+
+test-suite dependent-refined-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  ghc-options: -dynamic-too
+  other-modules:
+    DeferredNegatives
+    Defs
+    PartialDefs
+    RefinedClient
+    StrictTotalNegative
+    UncheckedDefs
+
+  build-depends:
+    base,
+    dependent-refined,
+    liquid-fixpoint,

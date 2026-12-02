@@ -78,7 +78,7 @@ jobs:
       - name: Update Cabal repositories
         run: cabal update
 
-      - name: Build Haddock documentation for all 6 plugin packages
+      - name: Build Haddock documentation for all 7 plugin packages
         run: |
           set -euo pipefail
           cabal haddock all \
@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf _docs_stage && mkdir -p _docs_stage
-          for pkg_dir in dependent-obs-eq dependent-liquid-haskell-plugin dependent-eqsat dependent-ott dependent-xtt dependent-proof-search; do
+          for pkg_dir in dependent-obs-eq dependent-refined dependent-liquid-haskell-plugin dependent-eqsat dependent-ott dependent-xtt dependent-proof-search; do
             cabal_file="${pkg_dir}/${pkg_dir}.cabal"
             ver=$(sed -n 's/^[Vv]ersion:[[:space:]]*//p' "$cabal_file" | head -n 1 | tr -d '\r')
             pkg_id="${pkg_dir}-${ver}"

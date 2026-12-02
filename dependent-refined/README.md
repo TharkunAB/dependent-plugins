@@ -1,0 +1,126 @@
+# dependent-refined
+
+Native Liquid Types for Dependent Haskell, built directly on `-XDependentTypes`,
+GHC's `SourceTable` and `TotalityInfo` metadata, and `liquid-fixpoint` (SMT-LIB2
+and NNF Horn-clause solver over Z3). This package has no dependency on
+`liquidhaskell-boot`.
+
+## Architecture
+
+`dependent-refined` combines a lightweight library (`Dependent.Refined`) with a
+four-layer GHC plugin (`Dependent.Plugin.Refined`) and a standalone
+`totalityCheckPlugin`-ready analyzer (`Dependent.Plugin.Refined.Totality`):
+
+1. **Layer 1 — Native refinement types (`Dependent.Refined`)**
+   - `Refined a p` and the infix alias `a :| p` pair a retained `foreach (x :: a)`
+     value with a zero-bit nominal equality proof `p x :~: 'True`.
+   - `Valid b` and `SmtEq x y` carry implicit refinement and equality obligations.
+   - `LiquidChc a p` marks expressions verified by the Core Horn pass.
+   - `decide` provides path-sensitive branching that introduces `Valid b` in the
+     true branch and `Valid (Not b)` in the false branch.
+   - Promoted operators cover mathematical `Integer` (`(.>)`, `(.>=)`, `(./=)`,
+     `(.+)`, ...), fixed-width 64-bit `Int` (`gtInt`, `addInt`, ...),
+     `Natural` (`gtNat`, `addNat`, ...), and `Bool` (`notB`, `andB`, `orB`).
+
+2. **Layer 2 — Pure `typeEvalPlugin` predicate algebra**
+   - Reduces syntactic identities (`And p 'True ==> p`, `And p 'False ==> 'False`,
+     `And p p ==> p`, `Or p 'False ==> p`, `Not (Not p) ==> p`, `Imp p p ==> 'True`,
+     `Sub a p p ==> 'True`) without calling the solver.
+
+3. **Layer 3 — `liquid-fixpoint` SMT `tcPlugin` with zero-`reflect` PLE and totality gating**
+   - Discharges `Valid`, `SmtEq`, and `Valid (Sub a p q)` from in-scope GHC
+     `InertSet` Givens via `Language.Fixpoint.Smt.Interface`.
+   - Models `Integer` in LIA (`Int`) and fixed-width 64-bit `Int` honestly in
+     `BitVec Size64` by default, catching 64-bit overflow counterexamples.
+   - Unfolds ordinary Haskell functions directly from GHC's `SourceTable` closed
+     type families (`-fwrite-source-equations`) and exposed Core unfoldings
+     (`-O1`) without `{-@ reflect @-}` pragmas.
+   - Checks GHC's `TotalityInfo` (`-fwrite-totality`) before unfolding: functions
+     marked `VerdictNotTotal` are always rejected, and `strict-total` rejects
+     unchecked imports.
+   - Reports Z3 counterexamples directly in GHC type errors.
+
+4. **Layer 4 — Read-only Core Horn pass (`installCoreToDos`)**
+   - Runs at the head of `installCoreToDos` before Phase 0 inlines `refineChc`
+     and returns `ModGuts` unmodified.
+   - Translates unannotated local recursive functions (including polymorphic
+     `AbsBinds` wrappers, tail-recursive, and non-tail-recursive loops) into
+     `liquid-fixpoint` NNF Horn queries (`Language.Fixpoint.Horn.Types`) with
+     KVars and solves them via `Language.Fixpoint.Horn.Solve` before STG and
+     code generation.
+   - Aborts compilation before code generation when `liquid-fixpoint` refutes
+     the safety constraint.
+
+5. **Totality analyzer (`Dependent.Plugin.Refined.Totality`)**
+   - Standalone three-way verdict (`RefinedTotal | RefinedNotTotal | RefinedUnknown`)
+     verifying numeric/lexicographic ranking measures (`gcd`, `divMod`, `lex`)
+     and refinement-unreachable partial branches, ready to wire onto GHC's
+     `totalityCheckPlugin` hook.
+
+## Quick Example
+
+```haskell
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE DependentTypes #-}
+{-# LANGUAGE NoListTuplePuns #-}
+{-# LANGUAGE TypeOperators #-}
+{-# OPTIONS_GHC -fplugin=Dependent.Plugin.Refined #-}
+
+module Example where
+
+import Dependent.Refined
+
+-- Implicit refinement subtyping: Valid (y .> 0) entails Valid (y ./= 0).
+safeDiv :: Integer -> foreach (y :: Integer) -> (Valid (y ./= 0)) => Integer
+safeDiv x y = x `div` y
+
+divByPositive :: Integer -> foreach (y :: Integer) -> (Valid (y .> 0)) => Integer
+divByPositive x y = safeDiv x y
+
+-- Path-sensitive branching via decide.
+safeDivOrZero :: Integer -> foreach (y :: Integer) -> Integer
+safeDivOrZero x y = decide (y .> 0) (safeDiv x y) 0
+
+-- First-class refined containers and subtyping coercion.
+posValues :: [Integer :| (.> 0)]
+posValues = [refine 1, refine 2, refine 42]
+
+widen :: (Integer :| (.> 0)) -> (Integer :| (.>= 0))
+widen = weaken
+
+-- Unannotated local recursive loop verified by Core CHC / Z3 Spacer.
+countUp ::
+    foreach (n :: Integer) ->
+    (Valid (n .>= 0)) =>
+    Integer ->
+    Integer :| (.>= 0)
+countUp n acc0 =
+    refineChc (go (if acc0 >= 0 then acc0 else 0) n)
+  where
+    go acc k =
+        if k <= 0
+            then acc
+            else go (acc + 1) (k - 1)
+```
+
+## Plugin Options
+
+Pass options with `-fplugin-opt=Dependent.Plugin.Refined:<opt>`:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `moral` | default | Reject `VerdictNotTotal`; accept `VerdictTotal` and `TotalityUnchecked`. |
+| `strict-total` | off | Require `VerdictTotal` on all imported functions. |
+| `allow-assuming` | off | Accept `VerdictTotalAssuming` under `strict-total`. |
+| `bv64` | default | Encode fixed-width `Int` as `(_ BitVec 64)`. |
+| `int-unbounded` | off | Encode `Int` as unbounded SMT `Int`. |
+| `ple-depth=N` | `3` | Bounded PLE unfolding fuel. |
+| `timeout=N` | `5` | Per-query Z3 timeout in seconds. |
+| `z3=PATH` | auto | Explicit Z3 binary path (otherwise checks `Z3_PATH`, `PATH`, `$HOME/.local/bin/z3`). |
+| `trace` | off | Print SMT/CHC queries and Spacer-inferred invariants to `stderr`. |
+
+## Requirements
+
+- Dependent Haskell GHC (`-XDependentTypes`, `-fwrite-source-equations`,
+  `-fwrite-totality`).
+- Z3 with Spacer support (tested with Z3 5.3.0).

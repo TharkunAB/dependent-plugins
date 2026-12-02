@@ -4,6 +4,17 @@
 
 The plugin lets Dependent Haskell programs discharge propositional equalities (`lhs :~: rhs`), transport indexed types (`Vec a n`), and construct refinement subset values (`Refined a p`) using Liquid Haskell's Proof by Logical Evaluation (PLE), Z3, and `{-@ ... @-}` specifications.
 
+## Primer: How Liquid Haskell bridges into Dependent Haskell
+
+Unlike OTT (`dependent-ott`) and XTT (`dependent-xtt`), which introduce new extensional or cubical equality types, `dependent-liquid-haskell-plugin` keeps GHC's standard `(:~:)` alongside first-class refinement subset values (`Refined a p`) and delegates proof obligations to Liquid Haskell's PLE and Z3 solver.
+
+The plugin uses a **two-phase `tcPlugin` + `typeCheckResultAction` architecture** (rather than `typeEvalPlugin`):
+
+1. **During typechecking (`tcPlugin`):** explicit bridge constraints (`byLiquid`, `liquid`, `liquidAssume`, `refine`) and eligible ground equalities under `policy=auto` emit nominal `UnivCo` evidence and record a pending obligation (quantified variables, active Given equalities, optional `Proof` term, and target equation). Speculative hole-fit probes are ignored.
+2. **After typechecking (`typeCheckResultAction`):** before `LiquidHaskellBoot` runs `liquid-fixpoint` and Z3, the plugin injects each recorded obligation as a synthetic Core binding with a refinement signature and PLE pragma. If Liquid Haskell reports `Unsafe` or `Crash` on any obligation or user specification, compilation fails before code generation.
+
+Why not `typeEvalPlugin`? `typeEvalPlugin` handles directed, terminating reduction of a single stuck type-family application mid-typechecking, whereas Liquid verifies undirected SMT/PLE equalities (`givens ⊨ lhs == rhs`, such as `plus m n == plus n m`) and refinement predicates over the complete desugared Core module.
+
 ## Quick start
 
 ### 1. Import verified Liquid Haskell lemmas (`byLiquid`)

@@ -4,6 +4,19 @@
 
 It follows the observational equality architecture of Altenkirch, McBride, and Swierstra (2007) and Pujet and Tabareau (2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
 
+## Primer: What is OTT?
+
+GHC's built-in equality `(:~:)` is intensional (syntactic): two functions such as `not . not` and `id` produce the same output for every `Bool`, but GHC cannot prove `(not . not) :~: id` with `Refl`.
+
+Observational Type Theory (OTT) defines equality by **structural recursion on the type** (`ObsEqRep`, wrapped in the poly-kinded infix operator `(:~=:)`):
+
+- **Algebraic datatypes:** two values are equal when they share the same constructor and their fields are observationally equal; distinct constructors reduce to `Void`.
+- **Pairs and sums:** equality reduces componentwise.
+- **Functions:** `(f :~=: g)` computes to `foreach (x :: a) -> (f x :~=: g x)`. Function extensionality (`funext`) is therefore definitional rather than an axiom.
+- **Coercion and UIP:** given `p :: a :~=: b`, coercion (`Coe p x`) computes by structure of the type and reduces to `x` when the endpoints match; any two proofs of `x :~=: y` are equal (`obsUip`).
+
+In GHC, `typeEvalPlugin` handles the directed type-level computation rules (`ObsEqRep` on arbitrary user ADTs and open `Coe` regularity), while `tcPlugin` discharges transport (`substObs`, `castObs`), term coercion (`coe`), and `obsUip` after checking `GHC.Types.Totality` metadata.
+
 ## Quick example
 
 The primary observational equality type is the poly-kinded infix operator `(:~=:)`, which infers the carrier type automatically and works directly with standard `Prelude` functions:

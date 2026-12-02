@@ -4,6 +4,20 @@
 
 It follows the exact cubical equality architecture of Sterling, Angiuli, and Gratzer (*Cubical Syntax for Reflection-Free Extensional Equality*, FSCD 2019 / JFP 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
 
+## Primer: What is XTT?
+
+GHC's built-in equality `(:~:)` is intensional (syntactic): `not . not` and `id` agree on every `Bool`, but GHC cannot prove `(not . not) :~: id` with `Refl`.
+
+Exact Type Theory (XTT) uses **cubical syntax** together with **exactness (boundary-sensitive UIP)**:
+
+- **Interval and paths:** an abstract interval `I` (`I0`, `I1`) models paths `x :~>: y` (and dependent paths `PathP l x y` over type lines `l`) as maps out of `I`.
+- **Boundary equations:** evaluating a path at an endpoint computes directly (`PathAt p 'I0 :~: x`, `PathAt p 'I1 :~: y`).
+- **Regular line coercion:** coercing along a type line from `r` to `r` computes to the identity (`CoeI l r r x :~: x`), even for open `l` and `r`.
+- **Function extensionality:** `FunPath` makes `funExtPath` a constructor rather than an axiom.
+- **Exactness (UIP):** any two paths with the *same* endpoints are equal (`pathUip`, `pathPUip`), eliminating higher coherence towers while still rejecting proofs between distinct endpoints.
+
+In short, OTT computes equality by induction on **types** (`ObsEqRep`), whereas XTT computes equality via **interval endpoints and type lines** (`PathAt`, `CoeI`) and enforces UIP via boundary-sensitive exactness.
+
 ## Quick example
 
 The primary homogeneous path type is the poly-kinded infix operator `(:~>:)`, which infers the carrier type automatically and works directly with standard `Prelude` functions:

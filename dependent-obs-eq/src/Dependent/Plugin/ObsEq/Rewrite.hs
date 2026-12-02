@@ -349,7 +349,7 @@ occursInType target = go
                     || go (varType (binderVar b))
                     || (getUnique (binderVar b) /= u && go r)
             CastTy t kco -> go t || (target `elemVarSet` coVarsOfCo kco)
-            ClassAppTy s i d x k -> getUnique s == u || go i || go d || go x || go k
+            ClassAppTy s is d x k -> getUnique s == u || any go is || go d || go x || go k
             DepFunTy _ b r -> go (varType b) || (getUnique b /= u && go r)
             DepDictTy b r -> go (varType b) || (getUnique b /= u && go r)
             ExistsTy _ tv r -> go (tyVarKind tv) || (getUnique tv /= u && go r)

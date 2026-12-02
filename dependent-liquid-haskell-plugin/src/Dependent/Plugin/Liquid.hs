@@ -1025,7 +1025,7 @@ collectOrderedOblVars tys = nub (concatMap walk tys)
             DepFunTy _ b body -> walk (varType b) ++ filter (/= b) (walk body)
             DepDictTy b body -> walk (varType b) ++ filter (/= b) (walk body)
             ExistsTy _ tv body -> filter (/= tv) (walk body)
-            ClassAppTy _ a b c d -> concatMap walk [a, b, c, d]
+            ClassAppTy _ as b c d -> concatMap walk (as ++ [b, c, d])
             CastTy t _ -> walk t
             _ -> []
 

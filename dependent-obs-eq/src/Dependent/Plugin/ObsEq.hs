@@ -755,7 +755,7 @@ collectFreeTermAndTyVars tys =
                 walk ma
                     ++ filter (/= binderVar b) (walk (varType (binderVar b)) ++ walk r)
             CastTy t _ -> walk t
-            ClassAppTy _ i d x k -> walk i ++ walk d ++ walk x ++ walk k
+            ClassAppTy _ is d x k -> concatMap walk is ++ walk d ++ walk x ++ walk k
             DepFunTy _ b r ->
                 walk (varType b) ++ filter (/= b) (walk r)
             DepDictTy b r ->
@@ -1973,16 +1973,16 @@ detectPolyClassConstraint instEnvs orderingCarrier polySet tys
   where
     walk ty =
         case coreFullView ty of
-            ClassAppTy sel instTy dictTy argTy resK -> do
-                sub <- fmap concat (traverse walk [instTy, dictTy, argTy, resK])
+            ClassAppTy sel instTys dictTy argTy resK -> do
+                sub <- fmap concat (traverse walk (instTys ++ [dictTy, argTy, resK]))
                 let here =
                         case isClassOpId_maybe sel of
                             Just cls
-                                | not (isEmptyVarSet (tyCoVarsOfType instTy `intersectVarSet` polySet))
+                                | not (isEmptyVarSet (tyCoVarsOfTypes instTys `intersectVarSet` polySet))
                                     || isLocalDictTerm dictTy ->
-                                    let predTy = mkClassPred cls [instTy]
-                                        noOrd = isLeftEither (lookupUniqueInstEnv instEnvs cls [orderingCarrier])
-                                        hasInt = not (isLeftEither (lookupUniqueInstEnv instEnvs cls [intTy]))
+                                    let predTy = mkClassPred cls instTys
+                                        noOrd = isLeftEither (lookupUniqueInstEnv instEnvs cls (map (const orderingCarrier) instTys))
+                                        hasInt = not (isLeftEither (lookupUniqueInstEnv instEnvs cls (map (const intTy) instTys)))
                                      in [(showSDocUnsafe (ppr predTy), noOrd && hasInt)]
                             _ -> []
                 pure (here ++ sub)
@@ -2051,8 +2051,8 @@ substTermAndTyVars subst = go
             AppTy f a -> mkAppTy (go f) (go a)
             FunTy af ma mult a r -> FunTy af (go ma) (go mult) (go a) (go r)
             CastTy t _ -> go t
-            ClassAppTy sel i d x k ->
-                ClassAppTy sel (go i) (go d) (go x) (go k)
+            ClassAppTy sel is d x k ->
+                ClassAppTy sel (map go is) (go d) (go x) (go k)
             other -> TySubst.substTy subst other
 
 freshLocal :: String -> Type -> TcM Id
@@ -2503,16 +2503,16 @@ reifyTypeToCore cenv varEnv = go
                 mf <- go (TermVarTy f)
                 ma <- go arg
                 pure (App <$> mf <*> ma)
-            ClassAppTy sel instTy _ argTy _ -> do
+            ClassAppTy sel instTys _ argTy _ -> do
                 case isClassOpId_maybe sel of
                     Nothing -> pure Nothing
                     Just cls -> do
                         instEnvs <- tcGetInstEnvs
-                        case resolveClassDict cenv emptyTypeMap instEnvs (mkClassPred cls [instTy]) of
+                        case resolveClassDict cenv emptyTypeMap instEnvs (mkClassPred cls instTys) of
                             Nothing -> pure Nothing
                             Just dictExpr -> do
                                 mbArg <- go argTy
-                                pure ((\argExpr -> mkCoreApps (Var sel) [Type instTy, dictExpr, argExpr]) <$> mbArg)
+                                pure ((\argExpr -> mkCoreApps (Var sel) (map Type instTys ++ [dictExpr, argExpr])) <$> mbArg)
             TyConApp tc args
                 | Just dc <- isPromotedDataCon_maybe tc
                 , isVanillaDataCon dc -> do

@@ -1,5 +1,15 @@
 # Revision history for dependent-xtt
 
+## 0.2.1.0 -- 2026-12-02
+
+* Add recursive structural path forcing (`forcePath`) and call it inside
+  `PathTransport` and `PathCast` eliminators before casting, preventing
+  segfaults on nested divergent fake paths such as
+  `PairPath (error "boom1") (error "boom2")`, `JustPath (error ...)`, and
+  `ConsPath ...`.
+* Add experimental prototype notice and document exact architectural
+  divergences from kernel cubical XTT in `README.md`.
+
 ## 0.2.0.0 -- 2026-12-02
 
 * Remove Nuprl/ETT equality reflection completely: delete `PathGiven` and

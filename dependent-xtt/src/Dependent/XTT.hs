@@ -90,6 +90,7 @@ module Dependent.XTT (
     transPath,
     funExtPath,
     happlyPath,
+    forcePath,
 
     -- * Type-level interval evaluation and line coercion (reduced by plugin)
     PathAt,
@@ -121,7 +122,7 @@ module Dependent.XTT (
 import Data.Kind (Constraint, Type)
 import Data.Type.Equality ((:~:) (Refl), type (~~))
 import GHC.Matchability (U)
-import Prelude (Either (..), Maybe (..))
+import Prelude (Either (..), Maybe (..), seq)
 
 import Dependent.XTT.Primitives (
     I (..),
@@ -307,6 +308,23 @@ happlyPath ::
     f x :~>: g x
 happlyPath ReflPath _ = ReflPath
 happlyPath (FunPath h) x = h x
+
+{- | Deeply force every structural constructor of a homogeneous path down to
+'ReflPath' leaves (forcing 'FunPath' closures to WHNF).
+
+Called automatically by "Dependent.Plugin.XTT"'s @PathTransport@ and
+@PathCast@ eliminators before casting so nested divergent fake paths such as
+@PairPath (error "boom1") (error "boom2")@ diverge safely instead of
+segfaulting.
+-}
+forcePath :: forall {a :: Type} {x :: a} {y :: a}. (x :~>: y) -> ()
+forcePath ReflPath = ()
+forcePath (FunPath f) = f `seq` ()
+forcePath (PairPath p1 p2) = forcePath p1 `seq` forcePath p2
+forcePath (JustPath p) = forcePath p
+forcePath (ConsPath p ps) = forcePath p `seq` forcePath ps
+forcePath (LeftPath p) = forcePath p
+forcePath (RightPath p) = forcePath p
 
 -- ---------------------------------------------------------------------------
 -- Type-level interval evaluation and coercion (reduced by Dependent.Plugin.XTT)

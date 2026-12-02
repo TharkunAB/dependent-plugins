@@ -13,10 +13,13 @@ module Defs (
     unflipColor (..),
     Prop (..),
     ListProp (..),
+    PairProp (..),
+    MaybeProp (..),
+    ListValProp (..),
 ) where
 
 import GHC.Matchability (U)
-import Prelude (Bool, Eq, Int, Show)
+import Prelude (Bool, Eq, Int, Maybe, Show)
 
 -- | User-defined enumeration.
 data Color = R | G | B
@@ -39,3 +42,12 @@ data Prop (f :: Bool %U -> Bool) = MkProp {unProp :: Int}
 
 -- | Indexed property over Boolean list endomorphisms.
 data ListProp (f :: [Bool] %U -> [Bool]) = MkListProp {unListProp :: Int}
+
+-- | Indexed property over Boolean pairs.
+data PairProp (p :: (Bool, Bool)) = MkPairProp {unPairProp :: Int}
+
+-- | Indexed property over @Maybe Bool@.
+data MaybeProp (m :: Maybe Bool) = MkMaybeProp {unMaybeProp :: Int}
+
+-- | Indexed property over Boolean lists.
+data ListValProp (xs :: [Bool]) = MkListValProp {unListValProp :: Int}

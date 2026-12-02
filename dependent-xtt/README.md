@@ -1,8 +1,19 @@
 # dependent-xtt
 
+> **Note:** Vibecoded experiment — an exploratory GHC plugin testing how far `typeEvalPlugin` and `tcPlugin` can approximate Exact Type Theory (XTT) in Dependent Haskell, not a faithful kernel implementation of cubical XTT.
+
 `dependent-xtt` is a **reflection-free** Exact Type Theory (XTT) path library (`Dependent.XTT`) and companion GHC plugin (`Dependent.Plugin.XTT`) for Dependent Haskell (`-XDependentTypes`).
 
-It follows Sterling, Angiuli, and Gratzer (*Cubical Syntax for Reflection-Free Extensional Equality*, FSCD 2019 / JFP 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
+It is inspired by Sterling, Angiuli, and Gratzer (*Cubical Syntax for Reflection-Free Extensional Equality*, FSCD 2019 / JFP 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
+
+## Where this diverges from real XTT
+
+GHC Core is System FC, not a cubical type-theory kernel. Keep these concrete divergences from Sterling, Angiuli, and Gratzer (FSCD 2019 / JFP 2022) in mind:
+
+- **Concrete `data I = I0 | I1` instead of a structural interval:** Real XTT forbids case-splitting on interval variables `i : I` (interval parametricity); modeling `I` as a two-constructor Haskell datatype permits pattern matching on `I` and lacks native interval lambdas (`\i -> t`).
+- **Fixed path/line syntax without Kan `hcom`:** Paths are built from 7 GADT constructors (`ReflPath`, `FunPath`, `PairPath`, `JustPath`, `ConsPath`, `LeftPath`, `RightPath`) and lines from 6 syntactic codes (`ConstL`, `PairL`, `MaybeL`, `ListL`, `FunL`, `EndpointsL`), without full Kan composition (`hcom`) or arbitrary `I -> Type` universe computation.
+- **Plugin `Representational` cast for `substPath`/`castPath`:** Rather than computing via XTT's universe `coe`, `PathTransport` and `PathCast` deeply force structural path constructors via `forcePath` and emit a plugin `Representational` cast (with `FunPath` closures only forced to WHNF under the POPL 2006 moral contract).
+- **Exactness in `tcPlugin`, not kernel `eqType`:** Boundary-sensitive exactness (`p ~# q` on same-endpoint paths) fires on Wanted constraints in `tcPlugin` (and `PathAt`/`CoeI` in `typeEvalPlugin`, where Cartesian regularity `CoeI l r r x ==> x` *is* faithful to XTT), not universally inside GHC's built-in `eqType` / `OpenTypeEval`.
 
 ## Reflection-free design (not Nuprl/ETT)
 

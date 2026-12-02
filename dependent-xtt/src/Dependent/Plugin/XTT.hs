@@ -70,6 +70,7 @@ import GHC.Tc.Plugin (
     findImportedModule,
     tcLookupClass,
     tcLookupDataCon,
+    tcLookupId,
     tcLookupTyCon,
     tcPluginIO,
     unsafeTcPluginTcM,
@@ -474,6 +475,7 @@ data XttEnv = XttEnv
     , xeUipCls :: !Class
     , xePUipCls :: !Class
     , xeReflDc :: !DataCon
+    , xeForcePathId :: !Id
     }
 
 data PluginState = PluginState
@@ -515,6 +517,7 @@ initXttTc args = do
             uipCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathUip")) >>= tcLookupClass
             pUipCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathPUip")) >>= tcLookupClass
             reflDc <- unsafeTcPluginTcM (lookupOrig eqMod (mkDataOcc "Refl")) >>= tcLookupDataCon
+            forcePathId <- unsafeTcPluginTcM (lookupOrig xttMod (mkVarOcc "forcePath")) >>= tcLookupId
             pure $
                 Just
                     ( XttEnv
@@ -533,6 +536,7 @@ initXttTc args = do
                         uipCls
                         pUipCls
                         reflDc
+                        forcePathId
                     )
         _ -> pure Nothing
     pure (PluginState opts mbEnv)
@@ -559,11 +563,10 @@ trySolveWanted st env ct = case classifyPredType (ctPred ct) of
                     traceTcMsg st ("rejected PathTransport: " ++ err)
                     pure []
                 Right () -> do
-                    let pathTy = mkTyConApp (xePathTc env) [aTy, xTy, yTy]
-                        px = mkAppTy pTy xTy
+                    let px = mkAppTy pTy xTy
                         py = mkAppTy pTy yTy
-                    fwdExpr <- mkStrictCastFun pathTy px py "dependent-xtt-transport"
-                    symExpr <- mkStrictCastFun pathTy py px "dependent-xtt-transport-sym"
+                    fwdExpr <- mkStrictCastFun env aTy xTy yTy px py "dependent-xtt-transport"
+                    symExpr <- mkStrictCastFun env aTy xTy yTy py px "dependent-xtt-transport-sym"
                     let ev = buildDictEv cls [aTy, pTy, xTy, yTy] [fwdExpr, symExpr]
                     traceTcMsg st ("solved PathTransport: " ++ showSDocUnsafe (ppr px <+> text "<->" <+> ppr py))
                     pure [(ev, ct)]
@@ -575,8 +578,7 @@ trySolveWanted st env ct = case classifyPredType (ctPred ct) of
                     traceTcMsg st ("rejected PathCast: " ++ err)
                     pure []
                 Right () -> do
-                    let pathTy = mkTyConApp (xePathTc env) [liftedTypeKind, aTy, bTy]
-                    fnExpr <- mkStrictCastFun pathTy aTy bTy "dependent-xtt-cast"
+                    fnExpr <- mkStrictCastFun env liftedTypeKind aTy bTy aTy bTy "dependent-xtt-cast"
                     let ev = buildDictEv cls [aTy, bTy] [fnExpr]
                     traceTcMsg st ("solved PathCast: " ++ showSDocUnsafe (ppr aTy <+> text "->" <+> ppr bTy))
                     pure [(ev, ct)]
@@ -665,19 +667,21 @@ isLineConstant env lTy = case splitTyConApp_maybe (coreFullView lTy) of
             a `eqType` b
     _ -> False
 
-mkStrictCastFun :: Type -> Type -> Type -> String -> TcPluginM CoreExpr
-mkStrictCastFun pathTy srcTy dstTy prov = unsafeTcPluginTcM $ do
+mkStrictCastFun :: XttEnv -> Type -> Type -> Type -> Type -> Type -> String -> TcPluginM CoreExpr
+mkStrictCastFun env aTy xTy yTy srcTy dstTy prov = unsafeTcPluginTcM $ do
     uP <- getUniqueM
     uX <- getUniqueM
     uWild <- getUniqueM
-    let pId = mkLocalId (mkSystemVarName uP (fsLit "path")) ManyTy pathTy
+    let pathTy = mkTyConApp (xePathTc env) [aTy, xTy, yTy]
+        pId = mkLocalId (mkSystemVarName uP (fsLit "path")) ManyTy pathTy
         xId = mkLocalId (mkSystemVarName uX (fsLit "x")) ManyTy srcTy
-        wildId = mkLocalId (mkSystemVarName uWild (fsLit "_")) ManyTy pathTy
+        wildId = mkLocalId (mkSystemVarName uWild (fsLit "_")) ManyTy unitTy
+        forceCall = mkCoreApps (Var (xeForcePathId env)) [Type aTy, Type xTy, Type yTy, Var pId]
         resExpr
             | srcTy `eqType` dstTy = Var xId
             | otherwise =
                 Cast (Var xId) (mkUnivCo (PluginProv prov) [] Representational srcTy dstTy)
-        body = Case (Var pId) wildId dstTy [Alt DEFAULT [] resExpr]
+        body = Case forceCall wildId dstTy [Alt DEFAULT [] resExpr]
     pure (Lam pId (Lam xId body))
 
 mkUnaryCastFun :: Type -> Type -> String -> TcPluginM CoreExpr

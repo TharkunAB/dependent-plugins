@@ -61,6 +61,9 @@ import DeferredNegatives (
 import Defs (
     Color (..),
     ListProp (..),
+    ListValProp (..),
+    MaybeProp (..),
+    PairProp (..),
     Prop (..),
     flipColor (..),
     unflipColor (..),
@@ -339,8 +342,38 @@ main = do
     assert "preludeTransportSym preserves payload" (unProp (preludeTransportSym (MkProp 56)) == 56)
     assert "preludeTransportAlias preserves payload" (unProp (preludeTransportAlias preludeNotNotPath (MkProp 57)) == 57)
 
-    -- 6. Strictness soundness: divergent fake path must fail at runtime
+    -- 6. Deep strictness soundness: flat and nested divergent fake paths fail safely (no segfault!)
     assertErrorCall "strict fake path" (castPath (error "fake path" :: Bool :~>: Int) True)
+    assertErrorCall
+        "deep strict fake PairPath (both bottom)"
+        ( substPath
+            (PairPath (error "boom1") (error "boom2") :: '( 'True, 'False) :~>: '( 'False, 'True))
+            (MkPairProp 1) ::
+            PairProp '( 'False, 'True)
+        )
+    assertErrorCall
+        "deep strict fake PairPath (2nd component bottom)"
+        ( substPath
+            (PairPath ReflPath (error "boom2") :: '( 'True, 'False) :~>: '( 'True, 'True))
+            (MkPairProp 2) ::
+            PairProp '( 'True, 'True)
+        )
+    assertErrorCall
+        "deep strict fake JustPath"
+        ( substPath
+            (JustPath (error "just-boom") :: 'Just 'True :~>: 'Just 'False)
+            (MkMaybeProp 3) ::
+            MaybeProp ('Just 'False)
+        )
+    assertErrorCall
+        "deep strict fake ConsPath"
+        ( substPath
+            ( ConsPath ReflPath (ConsPath (error "cons-boom") ReflPath) ::
+                '[ 'True, 'False] :~>: '[ 'True, 'True]
+            )
+            (MkListValProp 4) ::
+            ListValProp '[ 'True, 'True]
+        )
 
     -- 7. Negative controls (all 10 deferred type errors must fire, including 3 reflection-free checks!)
     assertDeferredTypeError "badBoolPath" badBoolPath
@@ -354,4 +387,4 @@ main = do
     assertDeferredTypeError "badNoReflectionType" (badNoReflectionType notNotPath)
     assertDeferredTypeError "badNoImplicitTransport" (badNoImplicitTransport notNotPath (MkProp 1))
 
-    putStrLn "dependent-xtt-test: ALL PASSED (40 positive + 1 strictness + 10 negative controls)"
+    putStrLn "dependent-xtt-test: ALL PASSED (40 positive + 5 strictness + 10 negative controls)"

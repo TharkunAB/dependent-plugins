@@ -1,6 +1,6 @@
 cabal-version: 3.4
 name: dependent-xtt
-version: 0.2.0.0
+version: 0.2.1.0
 synopsis: Reflection-free Exact Type Theory (XTT) path library and GHC plugin for Dependent Haskell
 description:
   @dependent-xtt@ provides a reflection-free Exact Type Theory (XTT) path

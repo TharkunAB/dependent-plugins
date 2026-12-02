@@ -494,7 +494,7 @@ initXttTc args = do
     mbEnv <- case res of
         Finder.Found _ xttMod -> do
             let eqMod = mkModule (stringToUnit "ghc-internal") (mkModuleName "GHC.Internal.Data.Type.Equality")
-            pathTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "Path")) >>= tcLookupTyCon
+            pathTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc ":~>:")) >>= tcLookupTyCon
             pathPTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathP")) >>= tcLookupTyCon
             evalLineTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "EvalLine")) >>= tcLookupTyCon
             constLTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "ConstL")) >>= tcLookupTyCon

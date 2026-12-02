@@ -3,11 +3,13 @@
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE ListTuplePuns #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.XTT -fplugin-opt=Dependent.Plugin.XTT:strict-total #-}
 
 {- | Separate-module client verifying that "Dependent.Plugin.XTT"'s
-@typeEvalPlugin@ and @tcPlugin@ work across module boundaries on 'PathAt',
-'PathPAt', 'CoeI', and 'coePath'.
+@typeEvalPlugin@ and @tcPlugin@ work across module boundaries with inferred
+kinds and zero manual type applications on 'PathAt', 'PathPAt', 'CoeI', and
+'coePath'.
 -}
 module Client (
     clientPathAtI0,
@@ -40,29 +42,29 @@ import Dependent.XTT (
     ListL,
     MaybeL,
     PairL,
-    Path (..),
     PathAt,
     PathP (..),
     PathPAt,
     coePath,
+    type (:~>:) (..),
  )
 
--- | Boundary rule: @PathAt a x y p 'I0 ==> x@ for any open @a@, @x@, @y@, @p@.
+-- | Boundary rule: @PathAt p 'I0 ==> x@ with @a@, @x@, @y@ inferred from @p@.
 clientPathAtI0 ::
-    forall (a :: Type) (x :: a) (y :: a) (p :: Path a x y).
-    PathAt a x y p 'I0 :~: x
+    forall (a :: Type) (x :: a) (y :: a) (p :: x :~>: y).
+    PathAt p 'I0 :~: x
 clientPathAtI0 = Refl
 
--- | Boundary rule: @PathAt a x y p 'I1 ==> y@ for any open @a@, @x@, @y@, @p@.
+-- | Boundary rule: @PathAt p 'I1 ==> y@ with @a@, @x@, @y@ inferred from @p@.
 clientPathAtI1 ::
-    forall (a :: Type) (x :: a) (y :: a) (p :: Path a x y).
-    PathAt a x y p 'I1 :~: y
+    forall (a :: Type) (x :: a) (y :: a) (p :: x :~>: y).
+    PathAt p 'I1 :~: y
 clientPathAtI1 = Refl
 
--- | Constant path rule: @PathAt a x x 'ReflPath i ==> x@ for open @i :: I@.
+-- | Constant path rule: @PathAt 'ReflPath i ==> x@ for open @i :: I@.
 clientPathAtRefl ::
     forall (a :: Type) (x :: a) (i :: I).
-    PathAt a x x 'ReflPath i :~: x
+    PathAt ('ReflPath :: x :~>: x) i :~: x
 clientPathAtRefl = Refl
 
 -- | Product path rule: @PathAt@ distributes over @'PairPath@ at open @i :: I@.
@@ -74,35 +76,34 @@ clientPathAtPair ::
         (y1 :: b)
         (x2 :: a)
         (y2 :: b)
-        (p1 :: Path a x1 x2)
-        (p2 :: Path b y1 y2)
+        (p1 :: x1 :~>: x2)
+        (p2 :: y1 :~>: y2)
         (i :: I).
-    PathAt (a, b) '(x1, y1) '(x2, y2) ('PairPath p1 p2) i
-        :~: '(PathAt a x1 x2 p1 i, PathAt b y1 y2 p2 i)
+    PathAt ('PairPath p1 p2) i :~: '(PathAt p1 i, PathAt p2 i)
 clientPathAtPair = Refl
 
 -- | Dependent boundary rule at @'I0@.
 clientPathPAtI0 ::
     forall (l :: Type) (x :: EvalLine l 'I0) (y :: EvalLine l 'I1) (p :: PathP l x y).
-    PathPAt l x y p 'I0 :~: x
+    PathPAt p 'I0 :~: x
 clientPathPAtI0 = Refl
 
 -- | Dependent boundary rule at @'I1@.
 clientPathPAtI1 ::
     forall (l :: Type) (x :: EvalLine l 'I0) (y :: EvalLine l 'I1) (p :: PathP l x y).
-    PathPAt l x y p 'I1 :~: y
+    PathPAt p 'I1 :~: y
 clientPathPAtI1 = Refl
 
--- | Constant dependent path rule: @PathPAt (ConstL a) x x 'ReflPathP i ==> x@.
+-- | Constant dependent path rule: @PathPAt 'ReflPathP i ==> x@.
 clientPathPAtRefl ::
     forall (a :: Type) (x :: a) (i :: I).
-    PathPAt (ConstL a) x x 'ReflPathP i :~: x
+    PathPAt ('ReflPathP :: PathP (ConstL a) x x) i :~: x
 clientPathPAtRefl = Refl
 
--- | Lifted homogeneous path rule: @PathPAt (ConstL a) x y ('FromPath p) i ==> PathAt a x y p i@.
+-- | Lifted homogeneous path rule: @PathPAt ('FromPath p) i ==> PathAt p i@.
 clientPathPAtFromPath ::
-    forall (a :: Type) (x :: a) (y :: a) (p :: Path a x y) (i :: I).
-    PathPAt (ConstL a) x y ('FromPath p) i :~: PathAt a x y p i
+    forall (a :: Type) (x :: a) (y :: a) (p :: x :~>: y) (i :: I).
+    PathPAt ('FromPath p) i :~: PathAt p i
 clientPathPAtFromPath = Refl
 
 -- | Dependent product path rule over @PairL l1 l2@.
@@ -117,8 +118,7 @@ clientPathPAtPair ::
         (p1 :: PathP l1 x1 x2)
         (p2 :: PathP l2 y1 y2)
         (i :: I).
-    PathPAt (PairL l1 l2) '(x1, y1) '(x2, y2) ('PairPathP p1 p2) i
-        :~: '(PathPAt l1 x1 x2 p1 i, PathPAt l2 y1 y2 p2 i)
+    PathPAt ('PairPathP p1 p2) i :~: '(PathPAt p1 i, PathPAt p2 i)
 clientPathPAtPair = Refl
 
 -- | XTT regularity: @CoeI l r r x ==> x@ for any open line @l@ and endpoint @r@.

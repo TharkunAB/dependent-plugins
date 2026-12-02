@@ -10,22 +10,24 @@ description:
   .
   'Dependent.XTT' defines the exact cubical interval @I@ (@I0@, @I1@),
   first-class type lines ('EvalLine', 'ConstL', 'PairL', 'MaybeL', 'ListL',
-  'FunL', 'EndpointsL'), homogeneous paths ('Path') with definitional
-  function extensionality ('funExtPath'), dependent paths ('PathP'), and
-  interval boundary / line coercion families ('PathAt', 'PathPAt', 'CoeI').
+  'FunL', 'EndpointsL'), the poly-kinded infix homogeneous path operator
+  '(:~>:)' (aliased as 'Path', inferring the carrier type so users write
+  @(not . not) :~>: id@) with definitional function extensionality
+  ('funExtPath'), dependent paths ('PathP'), and interval boundary / line
+  coercion families ('PathAt', 'PathPAt', 'CoeI').
   .
   'Dependent.Plugin.XTT' installs both a @typeEvalPlugin@ and a @tcPlugin@:
   .
-  * @typeEvalPlugin@: evaluates 'PathAt' and 'PathPAt' boundary rules
-    (@'I0@, @'I1@, constant @'ReflPath@, product paths) and 'CoeI' regularity
-    (@CoeI l r r x ==> x@) plus structural coercion on @ConstL@, @PairL@,
-    @MaybeL@, and @ListL@.
+  * @typeEvalPlugin@: evaluates poly-kinded 'PathAt' and 'PathPAt' boundary
+    rules (@'I0@, @'I1@, constant @'ReflPath@, product paths) and 'CoeI'
+    regularity (@CoeI l r r x ==> x@) plus structural coercion on @ConstL@,
+    @PairL@, @MaybeL@, and @ListL@.
   * @tcPluginSolve@: discharges boundary-sensitive exactness / UIP
     ('pathUip', 'pathPUip', and bare @[W] p ~# q@ on same-endpoint paths),
-    path transport ('substPath', 'castPath', and bare @[W] p x ~# p y@), and
-    term-level line coercion ('XttCoe'), gated by GHC's totality metadata
-    ('VerdictTotal') under the POPL 2006 fast-and-loose moral contract
-    (Danielsson, Hughes, Jansson, and Gibbons).
+    path transport ('substPath', 'substPathSym', 'castPath', and bare
+    @[W] p x ~# p y@), and term-level line coercion ('XttCoe'), gated by GHC's
+    totality metadata ('VerdictTotal') under the POPL 2006 fast-and-loose moral
+    contract (Danielsson, Hughes, Jansson, and Gibbons).
 
 homepage: https://github.com/TharkunAB/dependent-plugins
 bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
@@ -74,6 +76,7 @@ test-suite dependent-xtt-test
     Client
     DeferredNegatives
     Defs
+    PreludeClient
     UncheckedDefs
 
   build-depends:

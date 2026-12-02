@@ -3,7 +3,7 @@
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ListTuplePuns #-}
-{-# LANGUAGE Modifiers #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.XTT -fplugin-opt=Dependent.Plugin.XTT:strict-total #-}
 
 module Main (main) where
@@ -11,7 +11,6 @@ module Main (main) where
 import Control.Exception (TypeError (..), evaluate, try)
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
-import GHC.Matchability (U)
 import Prelude (
     Bool (..),
     Either (..),
@@ -73,7 +72,6 @@ import Dependent.XTT (
     ListL,
     MaybeL,
     Nat (..),
-    Path (..),
     PathP (..),
     castPath,
     coePath,
@@ -89,27 +87,35 @@ import Dependent.XTT (
     reverse (..),
     shunt (..),
     substPath,
+    substPathSym,
     symPath,
     transPath,
     withPath,
     (.) (..),
+    type (:~>:) (..),
+ )
+import PreludeClient (
+    preludeNotNotPath,
+    preludeTransport,
+    preludeTransportBare,
+    preludeTransportSym,
  )
 
 -- ---------------------------------------------------------------------------
 -- 1. Function extensionality, symmetry, and transitivity on Bool and Color
 -- ---------------------------------------------------------------------------
 
-notNotPath :: Path (Bool %U -> Bool) (not . not) id
+notNotPath :: (not . not) :~>: id
 notNotPath = funExtPath go
   where
-    go :: foreach (b :: Bool) -> Path Bool ((not . not) b) (id b)
+    go :: foreach (b :: Bool) -> (not . not) b :~>: id b
     go True = ReflPath
     go False = ReflPath
 
-flipUnflipPath :: Path (Color %U -> Color) (flipColor . unflipColor) id
+flipUnflipPath :: (flipColor . unflipColor) :~>: id
 flipUnflipPath = funExtPath go
   where
-    go :: foreach (c :: Color) -> Path Color ((flipColor . unflipColor) c) (id c)
+    go :: foreach (c :: Color) -> (flipColor . unflipColor) c :~>: id c
     go R = ReflPath
     go G = ReflPath
     go B = ReflPath
@@ -118,21 +124,21 @@ flipUnflipPath = funExtPath go
 -- 2. Extensional list paths: map id == id and reverse . reverse == id
 -- ---------------------------------------------------------------------------
 
-mapIdPath :: forall a. Path ([a] %U -> [a]) (map id) id
+mapIdPath :: forall a. map (id @a) :~>: id
 mapIdPath = funExtPath go
   where
-    go :: foreach (xs :: [a]) -> Path [a] (map id xs) xs
+    go :: foreach (xs :: [a]) -> map id xs :~>: xs
     go [] = ReflPath
     go (_ : xs) = ConsPath ReflPath (go xs)
 
 shuntInvolPath ::
     forall a.
     foreach (xs :: [a]) (ys :: [a]) ->
-    Path [a] (shunt (shunt xs ys) '[]) (shunt ys xs)
+    shunt (shunt xs ys) '[] :~>: shunt ys xs
 shuntInvolPath [] _ = ReflPath
 shuntInvolPath (x : xs) ys = shuntInvolPath xs (x : ys)
 
-revRevPath :: forall a. Path ([a] %U -> [a]) (reverse . reverse) id
+revRevPath :: forall a. (reverse @a . reverse @a) :~>: id
 revRevPath = funExtPath (\xs -> shuntInvolPath xs [])
 
 -- ---------------------------------------------------------------------------
@@ -159,12 +165,12 @@ coeIListNil = Refl
 -- ---------------------------------------------------------------------------
 
 uipAbstractPath ::
-    forall (a :: Type) (x :: a) (y :: a) (p :: Path a x y) (q :: Path a x y).
+    forall (a :: Type) (x :: a) (y :: a) (p :: x :~>: y) (q :: x :~>: y).
     p :~: q
-uipAbstractPath = pathUip @a @x @y @p @q
+uipAbstractPath = pathUip
 
 uipAbstractBare ::
-    forall (a :: Type) (x :: a) (y :: a) (p :: Path a x y) (q :: Path a x y).
+    forall (a :: Type) (x :: a) (y :: a) (p :: x :~>: y) (q :: x :~>: y).
     p :~: q
 uipAbstractBare = Refl
 
@@ -176,7 +182,7 @@ uipAbstractPathP ::
         (p :: PathP l x y)
         (q :: PathP l x y).
     p :~: q
-uipAbstractPathP = pathPUip @l @x @y @p @q
+uipAbstractPathP = pathPUip
 
 uipAbstractPathPBare ::
     forall
@@ -189,57 +195,43 @@ uipAbstractPathPBare ::
 uipAbstractPathPBare = Refl
 
 uipPairPath ::
-    ('ReflPath :: Path (Bool, Bool) '( 'True, 'False) '( 'True, 'False))
-        :~: ('PairPath 'ReflPath 'ReflPath :: Path (Bool, Bool) '( 'True, 'False) '( 'True, 'False))
-uipPairPath =
-    pathUip
-        @(Bool, Bool)
-        @'( 'True, 'False)
-        @'( 'True, 'False)
-        @'ReflPath
-        @('PairPath 'ReflPath 'ReflPath)
+    ('ReflPath :: '( 'True, 'False) :~>: '( 'True, 'False))
+        :~: 'PairPath 'ReflPath 'ReflPath
+uipPairPath = pathUip
 
 uipPairBare ::
-    ('ReflPath :: Path (Bool, Bool) '( 'True, 'False) '( 'True, 'False))
-        :~: ('PairPath 'ReflPath 'ReflPath :: Path (Bool, Bool) '( 'True, 'False) '( 'True, 'False))
+    ('ReflPath :: '( 'True, 'False) :~>: '( 'True, 'False))
+        :~: 'PairPath 'ReflPath 'ReflPath
 uipPairBare = Refl
 
 uipDependentPathP ::
     ('ReflPathP :: PathP (ConstL Bool) 'True 'True)
-        :~: ('FromPath 'ReflPath :: PathP (ConstL Bool) 'True 'True)
-uipDependentPathP =
-    pathPUip
-        @(ConstL Bool)
-        @'True
-        @'True
-        @'ReflPathP
-        @('FromPath 'ReflPath)
+        :~: 'FromPath 'ReflPath
+uipDependentPathP = pathPUip
 
 uipDependentBare ::
     ('ReflPathP :: PathP (ConstL Bool) 'True 'True)
-        :~: ('FromPath 'ReflPath :: PathP (ConstL Bool) 'True 'True)
+        :~: 'FromPath 'ReflPath
 uipDependentBare = Refl
 
 -- ---------------------------------------------------------------------------
--- 5. Totality-gated transport (substPath, bare, castPath) and coePath
+-- 5. Totality-gated transport (substPath, substPathSym, bare, castPath), coePath
 -- ---------------------------------------------------------------------------
 
 transportSubst :: Prop (not . not) -> Prop id
-transportSubst px =
-    withPath notNotPath (substPath @(Bool %U -> Bool) @Prop @(not . not) @id px)
+transportSubst = substPath notNotPath
+
+transportSubstSym :: Prop id -> Prop (not . not)
+transportSubstSym = substPathSym notNotPath
 
 transportBare :: Prop (not . not) -> Prop id
 transportBare px = withPath notNotPath px
 
 transportSymCast :: Prop id -> Prop (not . not)
-transportSymCast px =
-    withPath notNotPath (castPath @(Bool %U -> Bool) @Prop @id @(not . not) px)
+transportSymCast px = withPath notNotPath (castPath px)
 
 transportListRev :: ListProp (reverse . reverse) -> ListProp id
-transportListRev px =
-    withPath
-        (revRevPath @Bool)
-        (substPath @([Bool] %U -> [Bool]) @ListProp @(reverse . reverse) @id px)
+transportListRev = substPath (revRevPath @Bool)
 
 coeEqualEndpoints :: Bool -> Bool
 coeEqualEndpoints = coePath @(EndpointsL Bool Bool) @'I0 @'I1
@@ -264,10 +256,11 @@ assertDeferredTypeError label thunk = do
 
 main :: IO ()
 main = do
-    -- 1. Function extensionality, symPath, transPath, fromEqPath
+    -- 1. Function extensionality, symPath, transPath, fromEqPath + Prelude client
     () <- case happlyPath notNotPath True of ReflPath -> pure ()
     () <- case happlyPath notNotPath False of ReflPath -> pure ()
-    () <- case symPath (transPath (reflPath @Bool @'True) (fromEqPath (Refl @'True))) of
+    () <- case happlyPath preludeNotNotPath True of ReflPath -> pure ()
+    () <- case symPath (transPath (reflPath :: 'True :~>: 'True) (fromEqPath (Refl @'True))) of
         ReflPath -> pure ()
     () <- case happlyPath (symPath notNotPath) True of ReflPath -> pure ()
     () <- case happlyPath flipUnflipPath R of ReflPath -> pure ()
@@ -316,11 +309,15 @@ main = do
     _ <- evaluate uipDependentPathP
     _ <- evaluate uipDependentBare
 
-    -- 5. Totality-gated transport (substPath, bare, castPath, list rev)
+    -- 5. Totality-gated transport (including Prelude client)
     assert "transportSubst preserves payload" (unProp (transportSubst (MkProp 42)) == 42)
+    assert "transportSubstSym preserves payload" (unProp (transportSubstSym (MkProp 43)) == 43)
     assert "transportBare preserves payload" (unProp (transportBare (MkProp 77)) == 77)
     assert "transportSymCast preserves payload" (unProp (transportSymCast (MkProp 99)) == 99)
     assert "transportListRev preserves payload" (unListProp (transportListRev (MkListProp 123)) == 123)
+    assert "preludeTransport preserves payload" (unProp (preludeTransport (MkProp 55)) == 55)
+    assert "preludeTransportSym preserves payload" (unProp (preludeTransportSym (MkProp 56)) == 56)
+    assert "preludeTransportBare preserves payload" (unProp (preludeTransportBare preludeNotNotPath (MkProp 57)) == 57)
 
     -- 6. Negative controls (all 8 deferred type errors must fire)
     assertDeferredTypeError "badBoolPath" badBoolPath
@@ -332,4 +329,4 @@ main = do
     assertDeferredTypeError "badTransportWithoutGiven" (badTransportWithoutGiven (MkProp 1))
     assertDeferredTypeError "badStrictTotalUnchecked" (badStrictTotalUnchecked (MkProp 1))
 
-    putStrLn "dependent-xtt-test: ALL PASSED (30 positive + 8 negative controls)"
+    putStrLn "dependent-xtt-test: ALL PASSED (34 positive + 8 negative controls)"

@@ -1,0 +1,82 @@
+cabal-version: 3.4
+name: dependent-eqsat
+version: 0.1.0.0
+synopsis: Equality saturation typechecker plugin for Dependent Haskell
+description:
+  @dependent-eqsat@ provides a GHC typechecker plugin ('Dependent.Plugin.EqSat'),
+  a law-registration and proof-witness library ('Dependent.EqSat'), and a
+  binder-aware higher-order equality solver ('Dependent.EqSat.HigherOrder') for
+  Dependent Haskell (@-XDependentTypes@).
+  .
+  The plugin combines @cfta:egraph@'s sorted e-graph ('Data.CFTA.EGraph'),
+  proof-producing congruence closure ('Data.CFTA.EGraph.Proof'), and slotted
+  e-graphs ('Data.CFTA.SlottedEGraph'). It harvests rewrite rules from in-scope
+  Given equalities, reachable closed type-family (@SourceTable@) axioms, and
+  user-certified equational laws ('EqSatLaw').
+  .
+  * Proofs over Givens and closed type-family axioms compile to pure System FC
+    coercions with zero 'UnivCo's (enforced with @strict-fc@).
+  * Explicit 'EqSatProof' goals ('eqSat', 'castEqSat', 'eqSatCast', 'usingEqSat')
+    synthesize real Core proof terms invoking 'unEqSatLaw', @sym@, @trans@, and
+    @cong@, eliminating 'UnivCo's even for inductive @foreach@ laws.
+  * Higher-order goals over @ForAllTy@, @DepFunTy@, and @FunTy@ use
+    'Data.CFTA.SlottedEGraph' for binder-aware alpha-equivalence and
+    equality saturation under binders.
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Dependent Types, Compiler Plugins
+build-type: Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-eqsat
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules:
+    Dependent.EqSat
+    Dependent.EqSat.HigherOrder
+    Dependent.Plugin.EqSat
+
+  build-depends:
+    base >=4.20 && <5,
+    cfta:egraph >=0.1 && <0.2,
+    containers >=0.6 && <0.9,
+    ghc >=10.1 && <10.3,
+    hashable >=1.4 && <1.6,
+    unordered-containers >=0.2 && <0.3,
+
+test-suite dependent-eqsat-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  ghc-options: -dynamic-too
+  other-modules:
+    DeferredNegatives
+    DeferredStrictFCNegatives
+    Defs
+    HigherOrderTests
+    StrictFCTests
+    ZeroUnivCoTests
+
+  build-depends:
+    base,
+    cfta:egraph,
+    dependent-eqsat,
+    ghc-experimental,

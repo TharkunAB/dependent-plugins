@@ -1,0 +1,143 @@
+name: Publish Haddock Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'dependent-*/**'
+      - 'cabal.project'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: publish-haddock-docs
+  cancel-in-progress: true
+
+env:
+  GHC_RELEASE_TAG: snapshot-2026-12-02-a8b0343c50
+  GHC_BINDIST_NAME: ghc-10.1.20261115.1-x86_64-ubuntu24.04-linux-dependent-a8b0343c50.tar.xz
+  GHC_BINDIST_SHA256: 5d5a42d97376cb9fd93fddd28c6800fc2f8208f95c928f65a5048df8b9448e12
+  R2_BUCKET: dh-hackage
+  HADDOCK_BASE_URL: https://dh-hackage.tharkun.se/package/$pkg-$version/docs
+
+jobs:
+  build-and-deploy-docs:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system build tools and cabal-install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential curl libgmp-dev libnuma-dev libtinfo6 xz-utils z3
+          aws --version
+          curl -fsSL https://downloads.haskell.org/~cabal/cabal-install-3.16.1.0/cabal-install-3.16.1.0-x86_64-linux-ubuntu24_04.tar.xz \
+            | sudo tar -xJ -C /usr/local/bin cabal
+          cabal --version
+
+      - name: Restore cached dependent-ghc installation
+        id: cache-ghc
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.local/dependent-ghc
+          key: dependent-ghc-ubuntu2404-${{ env.GHC_RELEASE_TAG }}-${{ env.GHC_BINDIST_SHA256 }}
+
+      - name: Download and install dependent-ghc bindist
+        if: steps.cache-ghc.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          url="https://github.com/TharkunAB/dependent-ghc/releases/download/${GHC_RELEASE_TAG}/${GHC_BINDIST_NAME}"
+          mkdir -p /tmp/ghc-bindist
+          curl -fsSL "$url" -o "/tmp/ghc-bindist/${GHC_BINDIST_NAME}"
+          echo "${GHC_BINDIST_SHA256}  /tmp/ghc-bindist/${GHC_BINDIST_NAME}" | sha256sum -c -
+          tar -xf "/tmp/ghc-bindist/${GHC_BINDIST_NAME}" -C /tmp/ghc-bindist
+          src_dir=$(find /tmp/ghc-bindist -mindepth 1 -maxdepth 1 -type d | head -n 1)
+          ( cd "$src_dir" && ./configure --prefix=/home/runner/.local/dependent-ghc && make install )
+          rm -rf /tmp/ghc-bindist
+
+      - name: Add dependent-ghc to PATH and verify versions
+        run: |
+          echo "/home/runner/.local/dependent-ghc/bin" >> "$GITHUB_PATH"
+          /home/runner/.local/dependent-ghc/bin/ghc --version
+          /home/runner/.local/dependent-ghc/bin/haddock --version
+
+      - name: Restore Cabal store cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cabal/store
+            ~/.cabal/packages
+          key: cabal-store-${{ env.GHC_RELEASE_TAG }}-${{ hashFiles('cabal.project', 'dependent-*/*.cabal') }}
+          restore-keys: |
+            cabal-store-${{ env.GHC_RELEASE_TAG }}-
+
+      - name: Update Cabal repositories
+        run: cabal update
+
+      - name: Build Haddock documentation for all 3 plugin packages
+        run: |
+          set -euo pipefail
+          cabal haddock all \
+            -w /home/runner/.local/dependent-ghc/bin/ghc \
+            --with-haddock=/home/runner/.local/dependent-ghc/bin/haddock \
+            --haddock-hyperlink-source \
+            --haddock-quickjump \
+            --haddock-html-location="${HADDOCK_BASE_URL}"
+
+      - name: Stage and verify generated Haddock trees
+        run: |
+          set -euo pipefail
+          rm -rf _docs_stage && mkdir -p _docs_stage
+          for pkg_dir in dependent-obs-eq dependent-liquid-haskell-plugin dependent-eqsat; do
+            cabal_file="${pkg_dir}/${pkg_dir}.cabal"
+            ver=$(sed -n 's/^[Vv]ersion:[[:space:]]*//p' "$cabal_file" | head -n 1 | tr -d '\r')
+            pkg_id="${pkg_dir}-${ver}"
+            doc_src=$(find dist-newstyle/build -type d -path "*/${pkg_id}/doc/html/${pkg_dir}" | head -n 1)
+            if [[ -z "$doc_src" || ! -f "${doc_src}/index.html" ]]; then
+              echo "Missing Haddock HTML output for ${pkg_id}" >&2
+              exit 1
+            fi
+            cp -R "$doc_src" "_docs_stage/${pkg_id}"
+            echo "Staged ${pkg_id} ($(find "_docs_stage/${pkg_id}" -type f | wc -l) files)"
+          done
+          if grep -rn --include='*.html' 'file://' _docs_stage/; then
+            echo "Found local file:// links in generated Haddock HTML" >&2
+            exit 1
+          fi
+
+      - name: Sync package docs to Cloudflare R2 (scoped per-package only)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          for staged in _docs_stage/*; do
+            pkg_id=$(basename "$staged")
+            echo "Syncing s3://${R2_BUCKET}/package/${pkg_id}/docs/..."
+            # Never run --delete at bucket root; scope strictly inside each package's docs/ prefix
+            # so TUF metadata (01-index.tar.gz, *.json), index.html, and package/*.tar.gz stay intact.
+            aws s3 sync "${staged}/" "s3://${R2_BUCKET}/package/${pkg_id}/docs/" \
+              --endpoint-url "$endpoint" \
+              --delete \
+              --cache-control "public, max-age=300" \
+              --only-show-errors
+          done
+
+      - name: Verify live Haddock URLs
+        run: |
+          set -euo pipefail
+          for pkg_id in $(ls _docs_stage); do
+            url="https://dh-hackage.tharkun.se/package/${pkg_id}/docs/"
+            code=$(curl -sS -o /dev/null -w '%{http_code}' "$url")
+            echo "${code}  ${url}"
+            test "$code" = "200"
+          done

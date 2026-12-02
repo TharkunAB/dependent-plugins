@@ -1,0 +1,101 @@
+cabal-version: 3.4
+name: dependent-liquid-haskell-plugin
+version: 0.1.0.0
+synopsis: Liquid Haskell refinement and proof bridge for Dependent Haskell
+description:
+  @dependent-liquid-haskell-plugin@ bridges Liquid Haskell (@liquidhaskell-boot@,
+  @liquidhaskell@, and @liquid-fixpoint@) into Dependent Haskell
+  (@-XDependentTypes@) via a GHC typechecker and verification plugin
+  ('Dependent.Plugin.Liquid') and a combinator library ('Dependent.Liquid',
+  'Dependent.Liquid.ProofCombinators').
+  .
+  During typechecking, 'Dependent.Plugin.Liquid' discharges explicit equality
+  and refinement obligations ('liquid', 'liquidRefl', 'byLiquid', 'refine',
+  'liquidAssume') and records pending proof obligations with complete coercion
+  dependencies. At the end of typechecking, the plugin synthesizes verification
+  targets and runs Liquid Haskell's termination checker, Proof by Logical
+  Evaluation (PLE), and Z3 through @liquidhaskell-boot@ and @liquid-fixpoint@,
+  rejecting any unproved equality or @UNSAFE@ specification at compile time.
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Dependent Types, Compiler Plugins, Theorem Provers
+build-type: Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-liquid-haskell-plugin
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules:
+    Dependent.Liquid
+    Dependent.Liquid.ProofCombinators
+    Dependent.Plugin.Liquid
+
+  reexported-modules:
+    Data.Either_LHAssumptions,
+    Data.Int_LHAssumptions,
+    Data.List_LHAssumptions,
+    Data.Maybe_LHAssumptions,
+    Data.Tuple_LHAssumptions,
+    GHC.Base_LHAssumptions,
+    GHC.Classes_LHAssumptions,
+    GHC.Exts_LHAssumptions,
+    GHC.Int_LHAssumptions,
+    GHC.List_LHAssumptions,
+    GHC.Maybe_LHAssumptions,
+    GHC.Num.Integer_LHAssumptions,
+    GHC.Num_LHAssumptions,
+    GHC.Real_LHAssumptions,
+    GHC.Types_LHAssumptions,
+    Language.Haskell.Liquid.ProofCombinators,
+    Liquid.Prelude.Real_LHAssumptions,
+    Liquid.Prelude.Totality_LHAssumptions,
+    LiquidHaskell,
+    LiquidHaskellBoot,
+    Prelude_LHAssumptions,
+
+  other-modules:
+    Dependent.Liquid.Internal
+
+  build-depends:
+    base >=4.20 && <5,
+    containers >=0.6 && <0.9,
+    ghc >=10.1 && <10.3,
+    liquid-fixpoint >=0.9.6 && <0.10,
+    liquid-prelude >=0.9.14 && <0.10,
+    liquidhaskell >=0.9.14 && <0.10,
+    liquidhaskell-boot >=0.9.14 && <0.10,
+    pretty >=1.1 && <1.2,
+    unordered-containers >=0.2 && <0.3,
+
+test-suite dependent-liquid-haskell-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  ghc-options: -dynamic-too
+  other-modules:
+    ImportedSpecs
+
+  build-depends:
+    base,
+    dependent-liquid-haskell-plugin,
+    directory,
+    filepath,
+    process,

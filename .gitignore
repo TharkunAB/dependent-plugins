@@ -1,0 +1,8 @@
+dist-newstyle/
+cabal.project.local
+cabal.project.local~
+.ghc.environment.*
+.liquid/
+_docs_stage/
+*.hi
+*.o

@@ -1233,27 +1233,18 @@ runEqSatHoleFit opts ref typedHole fits
                                 case mbExpr of
                                     Nothing -> pure fits
                                     Just exprStr ->
-                                        -- Guard against GHC e45530b2f9's missing TcTvBndr case in
-                                        -- tcCheckExprHoleFit's binder_tys (fixed in Wave 12).
-                                        let hasTvBndr = any (\case { TcTvBndr{} -> True; _ -> False }) (ctl_bndrs lclEnv)
-                                         in if hasTvBndr
-                                                then do
-                                                    when (eqTrace opts) $
-                                                        liftIO $
-                                                            hPutStrLn stderr ("[EqSat-Hole] Synthesized RawHoleFit (TcTvBndr fallback): " ++ exprStr)
-                                                    pure (RawHoleFit (text exprStr) : fits)
-                                                else case parseHoleExprPs dflags exprStr of
+                                        case parseHoleExprPs dflags exprStr of
+                                            Nothing -> pure fits
+                                            Just psExpr -> do
+                                                mbFit <- tcCheckPsExprHoleFit typedHole psExpr
+                                                case mbFit of
                                                     Nothing -> pure fits
-                                                    Just psExpr -> do
-                                                        mbFit <- tcCheckPsExprHoleFit typedHole psExpr
-                                                        case mbFit of
-                                                            Nothing -> pure fits
-                                                            Just ehf -> do
-                                                                when (eqTrace opts) $
-                                                                    liftIO $
-                                                                        hPutStrLn stderr ("[EqSat-Hole] Verified ExprHoleFit: " ++ showSDocUnsafe (ppr (ehfExpr ehf)))
-                                                                let ehf' = ehf{ehfDoc = Just [mkGeneratedHsDocStringGhc "synthesized by Dependent.Plugin.EqSat"]}
-                                                                pure (ExprHoleFit ehf' : fits)
+                                                    Just ehf -> do
+                                                        when (eqTrace opts) $
+                                                            liftIO $
+                                                                hPutStrLn stderr ("[EqSat-Hole] Verified ExprHoleFit: " ++ showSDocUnsafe (ppr (ehfExpr ehf)))
+                                                        let ehf' = ehf{ehfDoc = Just [mkGeneratedHsDocStringGhc "synthesized by Dependent.Plugin.EqSat"]}
+                                                        pure (ExprHoleFit ehf' : fits)
     | otherwise = pure fits
 
 parseHoleExprPs :: DynFlags -> String -> Maybe (LHsExpr GhcPs)

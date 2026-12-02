@@ -9,7 +9,7 @@
 
 module Main (main) where
 
-import Control.Exception (TypeError (..), evaluate, try)
+import Control.Exception (ErrorCall (..), TypeError (..), evaluate, try)
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
 import GHC.Matchability (U)
@@ -31,21 +31,26 @@ import Prelude (
  )
 
 import Client (
+    clientCoeEitherLeft,
+    clientCoeEitherRight,
     clientCoeListCons,
     clientCoeMaybeJust,
     clientCoePair,
     clientCoeRegularity,
     clientCohRefl,
     clientColorBoxEq,
+    clientHeqRefl,
     clientTermCoe,
  )
 import DeferredNegatives (
     badBoolEq,
     badCoeTarget,
     badColorNeq,
+    badNoImplicitTransport,
+    badNoReflectionTerm,
+    badNoReflectionType,
     badNotEqId,
     badStrictTotalUnchecked,
-    badTransportWithoutGiven,
     badTypeNeq,
  )
 import Defs (
@@ -59,12 +64,18 @@ import Defs (
  )
 import Dependent.OTT (
     Coe,
+    HEq (..),
     HasObsEq (..),
     Nat (..),
     ObsIso (..),
     Void,
     castObs,
     coe,
+    coeEither,
+    coeFun,
+    coeList,
+    coeMaybe,
+    coePair,
     funext,
     happly,
     id (..),
@@ -77,14 +88,13 @@ import Dependent.OTT (
     shunt (..),
     substObs,
     substObsSym,
-    withObsEq,
     (.) (..),
     type (:~=:) (..),
  )
 import PreludeClient (
     preludeNotNotId,
     preludeTransport,
-    preludeTransportBare,
+    preludeTransportAlias,
     preludeTransportSym,
  )
 
@@ -197,7 +207,7 @@ colorFlipIso :: ObsIso Color Color
 colorFlipIso = MkObsIso flipColor unflipColor flipUnflipEqId unflipFlipEqId
 
 -- ---------------------------------------------------------------------------
--- 4. Totality-gated transport (substObs, substObsSym, bare, castObs), coe, UIP
+-- 4. Reflection-free explicit transport, structural coe, and SProp UIP
 -- ---------------------------------------------------------------------------
 
 transportSubst :: Prop (not . not) -> Prop id
@@ -206,22 +216,24 @@ transportSubst = substObs notNotEqId
 transportSubstSym :: Prop id -> Prop (not . not)
 transportSubstSym = substObsSym notNotEqId
 
-transportBare :: Prop (not . not) -> Prop id
-transportBare px = withObsEq notNotEqId px
-
-transportSymCast :: Prop id -> Prop (not . not)
-transportSymCast px = withObsEq notNotEqId (castObs px)
-
 transportListRev :: ListProp (reverse . reverse) -> ListProp id
 transportListRev = substObs (revRevEqId @Bool)
 
 coeGivenType :: forall a b. (a :~=: b) -> a -> b
 coeGivenType = coe
 
+castGivenType :: forall a b. (a :~=: b) -> a -> b
+castGivenType = castObs
+
 uipBoolTrue ::
     ('MkObsEq '() :: 'True :~=: 'True)
         :~: ('MkObsEq '() :: 'True :~=: 'True)
 uipBoolTrue = obsUip
+
+uipBareBool ::
+    forall (a :: Type) (x :: a) (y :: a) (p :: x :~=: y) (q :: x :~=: y).
+    p :~: q
+uipBareBool = Refl
 
 -- ---------------------------------------------------------------------------
 -- Runtime harness
@@ -240,6 +252,14 @@ assertDeferredTypeError label thunk = do
             assert (label ++ " non-empty message") (not (null msg))
         Right _ ->
             error ("Expected deferred TypeError for '" ++ label ++ "', but evaluation succeeded!")
+
+assertErrorCall :: String -> a -> IO ()
+assertErrorCall label thunk = do
+    res <- try @ErrorCall (evaluate thunk)
+    case res of
+        Left _ -> pure ()
+        Right _ ->
+            error ("Expected ErrorCall for '" ++ label ++ "', but evaluation succeeded!")
 
 main :: IO ()
 main = do
@@ -264,7 +284,7 @@ main = do
         MkObsIso f g _ _ ->
             assert "reverseSelfIso round-trip" (f (g [True, False, True]) == [True, False, True])
 
-    -- 3. Automatic user-ADT, Type, and Coe reduction via typeEvalPlugin
+    -- 3. Automatic user-ADT, Type, Coe (Pair/Maybe/List/Either), and HEq via typeEvalPlugin
     () <- case colorSame of MkObsEq () -> pure ()
     () <- case boxSame of MkObsEq (MkObsEq (), MkObsEq ()) -> pure ()
     () <- case taggedSame of MkObsEq (MkObsEq (MkObsEq ())) -> pure ()
@@ -275,9 +295,12 @@ main = do
     () <- case clientCoePair @Bool @Nat @Bool @Nat @('MkObsEq '( 'MkObsEq '(), 'MkObsEq '())) @'True @'Zero of Refl -> pure ()
     () <- case clientCoeMaybeJust @Bool @Bool @('MkObsEq ('MkObsEq '())) @'True of Refl -> pure ()
     () <- case clientCoeListCons @Bool @Bool @('MkObsEq ('MkObsEq '())) @'True @'[] of Refl -> pure ()
+    () <- case clientCoeEitherLeft @Bool @Nat @Bool @Nat @('MkObsEq '( 'MkObsEq '(), 'MkObsEq '())) @'True of Refl -> pure ()
+    () <- case clientCoeEitherRight @Bool @Nat @Bool @Nat @('MkObsEq '( 'MkObsEq '(), 'MkObsEq '())) @'Zero of Refl -> pure ()
     () <- case coeMaybeNothing @Bool @Bool @('MkObsEq ('MkObsEq '())) of Refl -> pure ()
     () <- case coeListNil @Bool @Bool @('MkObsEq ('MkObsEq '())) of Refl -> pure ()
     () <- case clientCohRefl @Bool @('MkObsEq '()) True of MkObsEq () -> pure ()
+    () <- case clientHeqRefl @Bool @('MkObsEq '()) True of MkHEq (MkObsEq ()) -> pure ()
     assert "clientTermCoe" (clientTermCoe True == True)
     let _checkVoid1 = colorDiffVoid
         _checkVoid2 = taggedDiffVoid
@@ -286,25 +309,39 @@ main = do
         MkObsIso f g _ _ ->
             assert "colorFlipIso round-trip" (f (g R) == R && f (g G) == G && f (g B) == B)
 
-    -- 4. Totality-gated transport (including Prelude client), coe, and UIP
+    -- 4. Reflection-free explicit transport, structural coe combinators, and SProp UIP
     assert "transportSubst preserves payload" (unProp (transportSubst (MkProp 42)) == 42)
     assert "transportSubstSym preserves payload" (unProp (transportSubstSym (MkProp 43)) == 43)
-    assert "transportBare preserves payload" (unProp (transportBare (MkProp 77)) == 77)
-    assert "transportSymCast preserves payload" (unProp (transportSymCast (MkProp 99)) == 99)
     assert "transportListRev preserves payload" (unListProp (transportListRev (MkListProp 123)) == 123)
     assert "preludeTransport preserves payload" (unProp (preludeTransport (MkProp 55)) == 55)
     assert "preludeTransportSym preserves payload" (unProp (preludeTransportSym (MkProp 56)) == 56)
-    assert "preludeTransportBare preserves payload" (unProp (preludeTransportBare preludeNotNotId (MkProp 57)) == 57)
-    assert "coeGivenType Bool" (coeGivenType (MkObsEq () :: Bool :~=: Bool) False == False)
+    assert "preludeTransportAlias preserves payload" (unProp (preludeTransportAlias preludeNotNotId (MkProp 57)) == 57)
+    let boolEq = MkObsEq () :: Bool :~=: Bool
+        natEq = MkObsEq () :: Nat :~=: Nat
+    assert "coeGivenType Bool" (coeGivenType boolEq False == False)
+    assert "castGivenType Bool" (castGivenType boolEq True == True)
+    assert "coePair" (coePair boolEq natEq (True, Succ Zero) == (True, Succ Zero))
+    assert "coeMaybe Nothing" (coeMaybe boolEq Nothing == Nothing)
+    assert "coeMaybe Just" (coeMaybe boolEq (Just False) == Just False)
+    assert "coeList" (coeList boolEq [True, False] == [True, False])
+    assert "coeEither Left" (coeEither boolEq natEq (Left True) == Left True)
+    assert "coeEither Right" (coeEither boolEq natEq (Right Zero) == Right Zero)
+    assert "coeFun" (coeFun boolEq boolEq not True == False)
     () <- case uipBoolTrue of Refl -> pure ()
+    () <- case uipBareBool @Bool @'True @'True @('MkObsEq '()) @('MkObsEq '()) of Refl -> pure ()
 
-    -- 5. Negative controls (all 7 deferred type errors must fire)
+    -- 5. Strictness soundness: divergent fake proof of Bool :~=: Ordering must fail at runtime
+    assertErrorCall "strict fake proof" (coe (error "fake proof" :: Bool :~=: Ordering) True)
+
+    -- 6. Negative controls (all 9 deferred type errors must fire, including 3 reflection-free checks!)
     assertDeferredTypeError "badBoolEq" badBoolEq
     assertDeferredTypeError "badNotEqId" (happly badNotEqId True)
     assertDeferredTypeError "badColorNeq" badColorNeq
     assertDeferredTypeError "badTypeNeq" badTypeNeq
     assertDeferredTypeError "badCoeTarget" (badCoeTarget @('MkObsEq '()))
-    assertDeferredTypeError "badTransportWithoutGiven" (badTransportWithoutGiven (MkProp 1))
     assertDeferredTypeError "badStrictTotalUnchecked" (badStrictTotalUnchecked (MkProp 1))
+    assertDeferredTypeError "badNoReflectionTerm" (badNoReflectionTerm notNotEqId)
+    assertDeferredTypeError "badNoReflectionType" (badNoReflectionType notNotEqId)
+    assertDeferredTypeError "badNoImplicitTransport" (badNoImplicitTransport notNotEqId (MkProp 1))
 
-    putStrLn "dependent-ott-test: ALL PASSED (22 positive + 7 negative controls)"
+    putStrLn "dependent-ott-test: ALL PASSED (30 positive + 1 strictness + 9 negative controls)"

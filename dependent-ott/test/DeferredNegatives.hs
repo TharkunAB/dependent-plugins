@@ -1,3 +1,4 @@
+{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE ExplicitNamespaces #-}
@@ -6,10 +7,13 @@
 {-# OPTIONS_GHC -fdefer-type-errors -Wno-deferred-type-errors #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.OTT -fplugin-opt=Dependent.Plugin.OTT:strict-total #-}
 
-{- | Negative control tests compiled with @-fdefer-type-errors@ so the runner
-verifies that every invalid observational equality, mismatched 'Coe' target,
-unsupported transport obligation, or unchecked function under @strict-total@
-is rejected at typecheck time.
+{- | Negative control tests compiled with @-fdefer-type-errors@ verifying:
+
+1. Invalid observational equalities and mismatched 'Coe' targets are rejected.
+2. Unchecked functions under @strict-total@ are rejected.
+3. __Reflection-free guarantee (not Nuprl/ETT)__: having an observational
+   equality @(not . not) :~=: id@ in scope __never__ reflects into GHC's
+   judgmental equality @:~:@ / @~#@ or permits implicit transport.
 -}
 module DeferredNegatives (
     badBoolEq,
@@ -17,8 +21,10 @@ module DeferredNegatives (
     badColorNeq,
     badTypeNeq,
     badCoeTarget,
-    badTransportWithoutGiven,
     badStrictTotalUnchecked,
+    badNoReflectionTerm,
+    badNoReflectionType,
+    badNoImplicitTransport,
 ) where
 
 import Data.Type.Equality ((:~:) (Refl))
@@ -27,7 +33,6 @@ import Prelude (Bool (..), Ordering)
 import Defs (Color (..), Prop)
 import Dependent.OTT (
     Coe,
-    ObsTransport (..),
     funext,
     id (..),
     not (..),
@@ -61,10 +66,6 @@ badTypeNeq = MkObsEq ()
 badCoeTarget :: forall (p :: Bool :~=: Bool). Coe p 'True :~: 'False
 badCoeTarget = Refl
 
--- | Direct 'ObsTransport' without an in-scope 'ObsEqGiven' witness must be rejected.
-badTransportWithoutGiven :: Prop (not . not) -> Prop id
-badTransportWithoutGiven px = case obsTransportCo @Prop @(not . not) @id of Refl -> px
-
 -- | Under @strict-total@, transport across an unchecked function must be rejected.
 badStrictTotalUnchecked :: Prop (uncheckedNot . uncheckedNot) -> Prop id
 badStrictTotalUnchecked = substObs pf
@@ -75,3 +76,18 @@ badStrictTotalUnchecked = substObs pf
     go :: foreach (b :: Bool) -> (uncheckedNot . uncheckedNot) b :~=: id b
     go True = MkObsEq ()
     go False = MkObsEq ()
+
+-- | Reflection-free check: an observational equality @(not . not) :~=: id@
+-- MUST NOT reflect into judgmental @(not . not) :~: id@.
+badNoReflectionTerm :: ((not . not) :~=: id) -> (not . not) :~: id
+badNoReflectionTerm _ = Refl
+
+-- | Reflection-free check: an observational equality @(not . not) :~=: id@
+-- MUST NOT reflect into judgmental @Prop (not . not) :~: Prop id@.
+badNoReflectionType :: ((not . not) :~=: id) -> Prop (not . not) :~: Prop id
+badNoReflectionType _ = Refl
+
+-- | Reflection-free check: returning @Prop (not . not)@ directly as @Prop id@
+-- without explicit 'substObs' MUST be rejected.
+badNoImplicitTransport :: ((not . not) :~=: id) -> Prop (not . not) -> Prop id
+badNoImplicitTransport _ px = px

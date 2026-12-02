@@ -7,7 +7,8 @@
 
 {- | Separate-module client verifying that "Dependent.Plugin.OTT"'s
 @typeEvalPlugin@ and @tcPlugin@ work across module boundaries with inferred
-kinds and zero manual type applications.
+kinds, structural 'Coe' rules (including @Either@), heterogeneous coherence,
+and reflection-free term coercions.
 -}
 module Client (
     clientColorBoxEq,
@@ -15,24 +16,31 @@ module Client (
     clientCoePair,
     clientCoeMaybeJust,
     clientCoeListCons,
+    clientCoeEitherLeft,
+    clientCoeEitherRight,
     clientCohRefl,
+    clientHeqRefl,
     clientTermCoe,
 ) where
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
-import Prelude (Bool, Maybe (..))
+import Prelude (Bool, Either (..), Maybe (..))
 
 import Defs (Box (..), Color (..))
 import Dependent.OTT (
     Coe,
+    CoeEitherLeft,
+    CoeEitherRight,
     CoeFst,
     CoeListElem,
     CoeMaybeElem,
     CoeSnd,
+    HEq,
     HasObsEq,
     coe,
     cohRefl,
+    heqRefl,
     type (:~=:) (..),
  )
 
@@ -71,6 +79,30 @@ clientCoeListCons ::
     Coe p (x ': xs) :~: (Coe (CoeListElem p) x ': Coe p xs)
 clientCoeListCons = Refl
 
+-- | Structural 'Coe' on @Either@ pushes coercion inside @'Left@.
+clientCoeEitherLeft ::
+    forall
+        (a1 :: Type)
+        (b1 :: Type)
+        (a2 :: Type)
+        (b2 :: Type)
+        (p :: Either a1 b1 :~=: Either a2 b2)
+        (x :: a1).
+    Coe p ('Left x) :~: 'Left (Coe (CoeEitherLeft p) x)
+clientCoeEitherLeft = Refl
+
+-- | Structural 'Coe' on @Either@ pushes coercion inside @'Right@.
+clientCoeEitherRight ::
+    forall
+        (a1 :: Type)
+        (b1 :: Type)
+        (a2 :: Type)
+        (b2 :: Type)
+        (p :: Either a1 b1 :~=: Either a2 b2)
+        (y :: b1).
+    Coe p ('Right y) :~: 'Right (Coe (CoeEitherRight p) y)
+clientCoeEitherRight = Refl
+
 -- | Coherence of reflexive coercion: @Coe p x :~=: x@ for any open @a@.
 clientCohRefl ::
     forall (a :: Type) (p :: a :~=: a).
@@ -79,6 +111,14 @@ clientCohRefl ::
     Coe p x :~=: x
 clientCohRefl x = cohRefl x
 
--- | Term-level 'coe' along @Bool :~=: Bool@ with zero type applications.
+-- | Reflexive heterogeneous observational equality via 'Coe' regularity.
+clientHeqRefl ::
+    forall (a :: Type) (p :: a :~=: a).
+    (HasObsEq a) =>
+    foreach (x :: a) ->
+    HEq x (Coe p x)
+clientHeqRefl x = heqRefl @p x
+
+-- | Reflection-free term-level 'coe' along @Bool :~=: Bool@.
 clientTermCoe :: Bool -> Bool
 clientTermCoe = coe (MkObsEq () :: Bool :~=: Bool)

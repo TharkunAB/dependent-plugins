@@ -7,13 +7,13 @@
 
 {- | Separate-module client exercising ergonomic @(not . not) :~=: id@ directly
 with standard @Prelude@ functions (@not@, @(.)@, @id@) under the default
-POPL 2006 @moral@ policy, with zero manual type applications.
+POPL 2006 @moral@ policy, using strictly reflection-free explicit transport.
 -}
 module PreludeClient (
     preludeNotNotId,
     preludeTransport,
     preludeTransportSym,
-    preludeTransportBare,
+    preludeTransportAlias,
 ) where
 
 import Prelude (Bool (..), id (..), not (..), (.) (..))
@@ -24,7 +24,6 @@ import Dependent.OTT (
     funext,
     substObs,
     substObsSym,
-    withObsEq,
     type (:~=:) (..),
  )
 
@@ -36,14 +35,14 @@ preludeNotNotId = funext go
     go True = MkObsEq ()
     go False = MkObsEq ()
 
--- | Direct transport using @Prelude@ functions without manual type applications.
+-- | Direct reflection-free transport using @Prelude@ functions.
 preludeTransport :: Prop (not . not) -> Prop id
 preludeTransport = substObs preludeNotNotId
 
--- | Symmetric transport without manual type applications.
+-- | Symmetric reflection-free transport.
 preludeTransportSym :: Prop id -> Prop (not . not)
 preludeTransportSym = substObsSym preludeNotNotId
 
--- | Bare transport using the prefix 'ObsEq' alias and 'withObsEq'.
-preludeTransportBare :: ObsEq (not . not) id -> Prop (not . not) -> Prop id
-preludeTransportBare eq px = withObsEq eq px
+-- | Explicit transport taking the prefix 'ObsEq' alias.
+preludeTransportAlias :: ObsEq (not . not) id -> Prop (not . not) -> Prop id
+preludeTransportAlias = substObs

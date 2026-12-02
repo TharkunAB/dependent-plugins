@@ -2,48 +2,49 @@
 
 {- |
 Module      : Dependent.Plugin.OTT
-Description : Observational Type Theory (OTT) typeEvalPlugin and TcPlugin for Dependent Haskell
+Description : Reflection-free OTT typeEvalPlugin and TcPlugin for Dependent Haskell
 License     : BSD-3-Clause
 Maintainer  : mpg@mpg.is
 
-GHC type-evaluation and typechecker plugin for "Dependent.OTT".
+Reflection-free GHC type-evaluation and typechecker plugin for "Dependent.OTT".
 
-This plugin installs two GHC hooks:
+= Reflection-free design (not Nuprl/ETT)
+
+This plugin does __not__ perform equality reflection. An observational
+equality proof @x :~=: y@ never produces a judgmental equality @x ~# y@ or
+@p x ~# p y@ (@:~:@) in GHC's constraint solver.
+
+= Capabilities
 
 1. @typeEvalPlugin@ (open type-level computation rules, lint-validated by
    GHC's @validateTypeEvalPluginRewrite@):
    * Reduces stuck @ObsEqRep (T ...) (C1 xs) (C2 ys)@ for arbitrary
      user-defined vanilla algebraic datatypes @T@ without manual @type instance@
      boilerplate. Matching constructors reduce to the conjunction of field
-     'Dependent.OTT.ObsEq' types (or @()@ for nullary constructors); distinct
+     'Dependent.OTT.:~=:' types (or @()@ for nullary constructors); distinct
      constructors reduce to 'Data.Void.Void'.
    * Reduces stuck @ObsEqRep Type A B@ on generative type constructors and
-     function arrows (yielding contravariant/covariant @ObsEq Type@ pairs for
-     arrows, field @ObsEq@ conjunctions for matching heads, and @Void@ for
-     distinct generative heads).
+     function arrows.
    * Reduces type-level 'Dependent.OTT.Coe':
-     - Regularity on any open type @a@: @Coe a a p x ==> x@.
-     - Pairs: @Coe (a1, b1) (a2, b2) p '(x, y) ==> '(Coe a1 a2 (CoeFst ... p) x, Coe b1 b2 (CoeSnd ... p) y)@.
-     - Containers: @Maybe@ (@'Nothing@, @'Just x@) and lists (@'[]@, @x ': xs@).
+     - Regularity on any open type @a@: @Coe p x ==> x@.
+     - Pairs: @Coe p '(x, y) ==> '(Coe (CoeFst p) x, Coe (CoeSnd p) y)@.
+     - Containers: @Maybe@, lists, and @Either@ structural reduction.
 
 2. @tcPlugin@ (@tcPluginSolve@):
-   * Discharges @[W] ObsTransport a p x y@ and bare @[W] lhs ~# rhs@ when a
-     totality-verified Given @ObsEqGiven a x y@ is in scope (introduced via
-     'Dependent.OTT.withObsEq').
-   * Discharges @[W] ObsCoe a b@ when @a ~ b@ or a totality-verified Given
-     @ObsEqGiven Type a b@ is in scope.
-   * Discharges proof irrelevance / UIP (@[W] ObsUip a x y p q@ and bare
-     @[W] p ~# q@ when @p, q :: ObsEq a x y@).
+   * Discharges @SProp@-style proof irrelevance / UIP (@[W] ObsUip p q@ and
+     bare @[W] p ~# q@ strictly when @p, q :: x :~=: y@).
+   * Discharges explicit term-level eliminators (@[W] ObsCoe a b@ and
+     @[W] ObsTransport p x y@) as strict functions forcing the proof witness
+     and performing a @Representational@ cast — never exposing @~#@ or @:~:@.
 
 = POPL 2006 moral contract
 
-Automatic reductions and coercions emitted by this plugin use named
-@UnivCo (PluginProv "dependent-ott-...")@ assertions and follow Danielsson,
-Hughes, Jansson, and Gibbons (/Fast and Loose Reasoning is Morally Correct/,
-POPL 2006). Every function symbol referenced in reduced or transported terms
-is checked against GHC totality metadata ('GHC.Types.Totality.TotalityInfo')
-via @tec_lookup_totality@ (in @typeEvalPlugin@) and @totalityInfo@ (in
-@tcPlugin@):
+Automatic reductions, proof-irrelevance coercions, and term-level eliminators
+follow Danielsson, Hughes, Jansson, and Gibbons (/Fast and Loose Reasoning is
+Morally Correct/, POPL 2006). Every function symbol referenced in reduced or
+transported terms is checked against GHC totality metadata
+('GHC.Types.Totality.TotalityInfo') via @tec_lookup_totality@ (in
+@typeEvalPlugin@) and @totalityInfo@ (in @tcPlugin@):
 
 * Functions marked @VerdictNotTotal@ are always rejected.
 * Default @moral@ mode accepts @VerdictTotal@ and @TotalityUnchecked@ (for
@@ -130,9 +131,10 @@ Accordingly:
     and @Type@, plus 'Coe' regularity and structural reductions) run in
     @typeEvalPlugin@. Built-in @type instance ObsEqRep@ declarations always run
     first without plugin overhead.
-  * Constraint-level reasoning ('ObsTransport', 'ObsCoe', 'ObsUip', bare
-    equality substitution from Given 'ObsEqGiven', and bare proof irrelevance)
-    runs in @tcPluginSolve@.
+  * Constraint-level reasoning ('ObsUip', bare SProp proof irrelevance on
+    'Dependent.OTT.:~=:' proofs, and reflection-free explicit term-level
+    eliminators 'ObsCoe' and 'ObsTransport') runs in @tcPluginSolve@.
+    Observational equalities are never reflected into @~#@ or @:~:@.
 -}
 
 -- | Totality policy governing automatic observational reductions and coercions.
@@ -435,6 +437,37 @@ evalCoe opts ctx ottMod coeTc lhs [aTy0, bTy0, pTy0, xTy0] = do
                                                     Nothing -> pure TypeEvalNoRewrite
                                             _ -> pure TypeEvalNoRewrite
                                         else pure TypeEvalNoRewrite
+                    -- 5. Either: Left x -> Left (Coe (CoeEitherLeft p) x); Right y -> Right (Coe (CoeEitherRight p) y)
+                    (Just (tcA, [a1, b1]), Just (tcB, [a2, b2]), Just (xTc, xArgs))
+                        | tcA == tcB
+                        , getOccString (tyConName tcA) == "Either"
+                        , Just dc <- isPromotedDataCon_maybe xTc ->
+                            if getOccString (dataConName dc) == "Left"
+                                then case xArgs of
+                                    [_, _, x1] -> do
+                                        mbLeft <- lookupTyConInMod hscEnv ottMod "CoeEitherLeft"
+                                        case mbLeft of
+                                            Just leftTc ->
+                                                let pLeft = mkTyConApp leftTc [a1, b1, a2, b2, pTy0]
+                                                    cLeft = mkTyConApp coeTc [a1, a2, pLeft, x1]
+                                                    rhs = mkPromotedDataConApp dc [a2, b2, cLeft]
+                                                 in emitCoeRewrite opts lhs rhs "either-left"
+                                            Nothing -> pure TypeEvalNoRewrite
+                                    _ -> pure TypeEvalNoRewrite
+                                else
+                                    if getOccString (dataConName dc) == "Right"
+                                        then case xArgs of
+                                            [_, _, y1] -> do
+                                                mbRight <- lookupTyConInMod hscEnv ottMod "CoeEitherRight"
+                                                case mbRight of
+                                                    Just rightTc ->
+                                                        let pRight = mkTyConApp rightTc [a1, b1, a2, b2, pTy0]
+                                                            cRight = mkTyConApp coeTc [b1, b2, pRight, y1]
+                                                            rhs = mkPromotedDataConApp dc [a2, b2, cRight]
+                                                         in emitCoeRewrite opts lhs rhs "either-right"
+                                                    Nothing -> pure TypeEvalNoRewrite
+                                            _ -> pure TypeEvalNoRewrite
+                                        else pure TypeEvalNoRewrite
                     _ -> pure TypeEvalNoRewrite
 evalCoe _ _ _ _ _ _ = pure TypeEvalNoRewrite
 
@@ -453,12 +486,11 @@ emitCoeRewrite opts lhs rhs label = do
     pure (TypeEvalRewriteTo co rhs)
 
 -- ---------------------------------------------------------------------------
--- Part 2: tcPluginSolve for totality-gated transport, coe, and UIP
+-- Part 2: tcPluginSolve (reflection-free SProp UIP + explicit term eliminators)
 -- ---------------------------------------------------------------------------
 
 data OttEnv = OttEnv
     { oeObsEqTc :: !TyCon
-    , oeObsEqGivenCls :: !Class
     , oeObsCoeCls :: !Class
     , oeObsTransportCls :: !Class
     , oeObsUipCls :: !Class
@@ -488,86 +520,60 @@ initOtt rawOpts = do
         Finder.Found _ ottMod -> do
             let eqMod = mkModule (stringToUnit "ghc-internal") (mkModuleName "GHC.Internal.Data.Type.Equality")
             obsEqTc <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc ":~=:")) >>= tcLookupTyCon
-            givenCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsEqGiven")) >>= tcLookupClass
             coeCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsCoe")) >>= tcLookupClass
             transCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsTransport")) >>= tcLookupClass
             uipCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsUip")) >>= tcLookupClass
             reflDc <- unsafeTcPluginTcM (lookupOrig eqMod (mkDataOcc "Refl")) >>= tcLookupDataCon
-            pure (Just (OttEnv obsEqTc givenCls coeCls transCls uipCls reflDc))
+            pure (Just (OttEnv obsEqTc coeCls transCls uipCls reflDc))
         _ -> pure Nothing
     pure (PluginState opts mbEnv)
 
-data GivenObs = MkGivenObs
-    { goCarrier :: !Type
-    , goLhs :: !Type
-    , goRhs :: !Type
-    }
-
 solveOtt :: PluginState -> EvBindsVar -> [Ct] -> [Ct] -> TcPluginM TcPluginSolveResult
 solveOtt _ _ _ [] = pure (TcPluginOk [] [])
-solveOtt st _ givens wanteds = case psEnv st of
+solveOtt st _ _ wanteds = case psEnv st of
     Nothing -> pure (TcPluginOk [] [])
     Just env -> do
-        let rawGivens = harvestGivenObs env givens
-        validGivens <- filterM (isGivenTotal st) rawGivens
-        solved <- fmap concat (traverse (trySolveWanted st env validGivens) wanteds)
+        solved <- fmap concat (traverse (trySolveWanted st env) wanteds)
         pure (TcPluginOk solved [])
 
-harvestGivenObs :: OttEnv -> [Ct] -> [GivenObs]
-harvestGivenObs env = foldr step []
-  where
-    step ct acc = case classifyPredType (ctPred ct) of
-        ClassPred cls [aTy, xTy, yTy]
-            | cls == oeObsEqGivenCls env ->
-                MkGivenObs aTy xTy yTy : acc
-        _ -> acc
-
-isGivenTotal :: PluginState -> GivenObs -> TcPluginM Bool
-isGivenTotal st g = do
-    r1 <- checkTypeTotalityTc (psOpts st) (goLhs g)
-    r2 <- checkTypeTotalityTc (psOpts st) (goRhs g)
-    case (r1, r2) of
-        (Right (), Right ()) -> pure True
-        (Left msg, _) -> do
-            traceTcMsg st ("rejected Given ObsEq (LHS totality): " ++ msg)
-            pure False
-        (_, Left msg) -> do
-            traceTcMsg st ("rejected Given ObsEq (RHS totality): " ++ msg)
-            pure False
-
-trySolveWanted :: PluginState -> OttEnv -> [GivenObs] -> Ct -> TcPluginM [(EvTerm, Ct)]
-trySolveWanted st env validGivens ct =
+trySolveWanted :: PluginState -> OttEnv -> Ct -> TcPluginM [(EvTerm, Ct)]
+trySolveWanted st env ct =
     case classifyPredType (ctPred ct) of
-        -- 1. Explicit [W] ObsCoe a b
+        -- 1. Reflection-free term-level [W] ObsCoe a b
+        --    Method: obsCoeFn :: (a :~=: b) -> a -> b
         ClassPred cls [aTy, bTy]
-            | cls == oeObsCoeCls env ->
-                if aTy `eqType` bTy
-                    then do
-                        let co = mkNomReflCo aTy
-                            ev = buildReflDictEv env cls [aTy, bTy] liftedTypeKind aTy bTy co
-                        traceTcMsg st ("solved ObsCoe (refl): " ++ showSDocUnsafe (ppr aTy))
+            | cls == oeObsCoeCls env -> do
+                totOk <- checkTypesTotalityTc (psOpts st) [aTy, bTy]
+                case totOk of
+                    Right () -> do
+                        let eqTy = mkTyConApp (oeObsEqTc env) [liftedTypeKind, aTy, bTy]
+                        fnExpr <- mkStrictCastFun eqTy aTy bTy "dependent-ott-coe"
+                        let ev = buildDictEv cls [aTy, bTy] [fnExpr]
+                        traceTcMsg st ("solved ObsCoe: " ++ showSDocUnsafe (ppr aTy <+> text "->" <+> ppr bTy))
                         pure [(ev, ct)]
-                    else
-                        if hasMatchingGiven validGivens liftedTypeKind aTy bTy
-                            then do
-                                let co = mkUnivCo (PluginProv "dependent-ott-coe") [] Nominal aTy bTy
-                                    ev = buildReflDictEv env cls [aTy, bTy] liftedTypeKind aTy bTy co
-                                traceTcMsg st ("solved ObsCoe (given): " ++ showSDocUnsafe (ppr aTy <+> text "~" <+> ppr bTy))
-                                pure [(ev, ct)]
-                            else pure []
-        -- 2. Explicit [W] ObsTransport a p x y
+                    Left msg -> do
+                        traceTcMsg st ("rejected ObsCoe (totality): " ++ msg)
+                        pure []
+        -- 2. Reflection-free term-level [W] ObsTransport p x y
+        --    Methods: obsTransportFn :: (x :~=: y) -> p x -> p y
+        --             obsTransportSymFn :: (x :~=: y) -> p y -> p x
         ClassPred cls [aTy, pTy, xTy, yTy]
-            | cls == oeObsTransportCls env ->
-                if hasMatchingGiven validGivens aTy xTy yTy
-                    then do
-                        let px = mkAppTy pTy xTy
+            | cls == oeObsTransportCls env -> do
+                totOk <- checkTypesTotalityTc (psOpts st) [aTy, pTy, xTy, yTy]
+                case totOk of
+                    Right () -> do
+                        let eqTy = mkTyConApp (oeObsEqTc env) [aTy, xTy, yTy]
+                            px = mkAppTy pTy xTy
                             py = mkAppTy pTy yTy
-                            co = mkUnivCo (PluginProv "dependent-ott-transport") [] Nominal px py
-                            ev = buildReflDictEv env cls [aTy, pTy, xTy, yTy] liftedTypeKind px py co
-                        traceTcMsg st ("solved ObsTransport: " ++ showSDocUnsafe (ppr px <+> text "~" <+> ppr py))
+                        fwdExpr <- mkStrictCastFun eqTy px py "dependent-ott-transport"
+                        symExpr <- mkStrictCastFun eqTy py px "dependent-ott-transport-sym"
+                        let ev = buildDictEv cls [aTy, pTy, xTy, yTy] [fwdExpr, symExpr]
+                        traceTcMsg st ("solved ObsTransport: " ++ showSDocUnsafe (ppr px <+> text "<->" <+> ppr py))
                         pure [(ev, ct)]
-                    else pure []
-        -- 3. Explicit [W] ObsUip a x y p q
+                    Left msg -> do
+                        traceTcMsg st ("rejected ObsTransport (totality): " ++ msg)
+                        pure []
+        -- 3. Explicit SProp proof irrelevance [W] ObsUip p q
         ClassPred cls [aTy, xTy, yTy, pTy, qTy]
             | cls == oeObsUipCls env -> do
                 totOk <- checkTypesTotalityTc (psOpts st) [xTy, yTy, pTy, qTy]
@@ -581,68 +587,53 @@ trySolveWanted st env validGivens ct =
                     Left msg -> do
                         traceTcMsg st ("rejected ObsUip (totality): " ++ msg)
                         pure []
-        -- 4. Bare nominal equality [W] lhs ~# rhs
+        -- 4. Bare SProp proof irrelevance [W] p ~# q ONLY when p, q :: x :~=: y.
+        --    NEVER reflects x :~=: y into x ~# y or p x ~# p y!
         EqPred NomEq lhs rhs ->
-            if not (null validGivens) && equalModuloGivens validGivens lhs rhs
-                then do
-                    let co = mkUnivCo (PluginProv "dependent-ott-subst") [] Nominal lhs rhs
-                    traceTcMsg st ("solved bare transport: " ++ showSDocUnsafe (ppr lhs <+> text "~#" <+> ppr rhs))
-                    pure [(evCoercion co, ct)]
-                else case isSameObsEqKind env lhs rhs of
-                    Just (xTy, yTy) -> do
-                        totOk <- checkTypesTotalityTc (psOpts st) [xTy, yTy, lhs, rhs]
-                        case totOk of
-                            Right () -> do
-                                let co = mkUnivCo (PluginProv "dependent-ott-uip") [] Nominal lhs rhs
-                                traceTcMsg st ("solved bare UIP: " ++ showSDocUnsafe (ppr lhs <+> text "~#" <+> ppr rhs))
-                                pure [(evCoercion co, ct)]
-                            Left msg -> do
-                                traceTcMsg st ("rejected bare UIP (totality): " ++ msg)
-                                pure []
-                    Nothing -> pure []
+            case isSameObsEqKind env lhs rhs of
+                Just (xTy, yTy) -> do
+                    totOk <- checkTypesTotalityTc (psOpts st) [xTy, yTy, lhs, rhs]
+                    case totOk of
+                        Right () -> do
+                            let co = mkUnivCo (PluginProv "dependent-ott-uip") [] Nominal lhs rhs
+                            traceTcMsg st ("solved bare SProp UIP: " ++ showSDocUnsafe (ppr lhs <+> text "~#" <+> ppr rhs))
+                            pure [(evCoercion co, ct)]
+                        Left msg -> do
+                            traceTcMsg st ("rejected bare SProp UIP (totality): " ++ msg)
+                            pure []
+                Nothing -> pure []
         _ -> pure []
+
+{- | Build a strict reflection-free term-level coercion function
+@\\ (eq :: eqTy) (x :: srcTy) -> case eq of _ -> Cast x co_R :: dstTy@.
+-}
+mkStrictCastFun :: Type -> Type -> Type -> String -> TcPluginM CoreExpr
+mkStrictCastFun eqTy srcTy dstTy prov = unsafeTcPluginTcM $ do
+    uEq <- getUniqueM
+    uX <- getUniqueM
+    uWild <- getUniqueM
+    let eqId = mkLocalId (mkSystemVarName uEq (fsLit "eq")) ManyTy eqTy
+        xId = mkLocalId (mkSystemVarName uX (fsLit "x")) ManyTy srcTy
+        wildId = mkLocalId (mkSystemVarName uWild (fsLit "_")) ManyTy eqTy
+        resExpr
+            | srcTy `eqType` dstTy = Var xId
+            | otherwise =
+                Cast (Var xId) (mkUnivCo (PluginProv prov) [] Representational srcTy dstTy)
+        body = Case (Var eqId) wildId dstTy [Alt DEFAULT [] resExpr]
+    pure (Lam eqId (Lam xId body))
+
+-- | Build a dictionary 'EvTerm' from method expressions.
+buildDictEv :: Class -> [Type] -> [CoreExpr] -> EvTerm
+buildDictEv cls clsArgs methods =
+    let clsDc = tyConSingleDataCon (classTyCon cls)
+     in EvExpr (mkCoreApps (Var (dataConWrapId clsDc)) (map Type clsArgs ++ methods))
 
 -- | Build an 'EvTerm' for a single-method class whose sole method has type @lhs :~: rhs@.
 buildReflDictEv :: OttEnv -> Class -> [Type] -> Type -> Type -> Type -> Coercion -> EvTerm
 buildReflDictEv env cls clsArgs kTy lhs rhs co =
     -- Refl :: forall {k} {a :: k} {b :: k}. (b ~# a) => a :~: b
     let reflExpr = mkCoreConApps (oeReflDc env) [Type kTy, Type lhs, Type rhs, Coercion (mkSymCo co)]
-        clsDc = tyConSingleDataCon (classTyCon cls)
-     in EvExpr (mkCoreApps (Var (dataConWrapId clsDc)) (map Type clsArgs ++ [reflExpr]))
-
-hasMatchingGiven :: [GivenObs] -> Type -> Type -> Type -> Bool
-hasMatchingGiven gs aTy xTy yTy =
-    any
-        ( \g ->
-            goCarrier g `eqType` aTy
-                && ( (goLhs g `eqType` xTy && goRhs g `eqType` yTy)
-                        || (goLhs g `eqType` yTy && goRhs g `eqType` xTy)
-                   )
-        )
-        gs
-
--- | Structural equality modulo replacing any subterm matched by a Given 'GivenObs'.
-equalModuloGivens :: [GivenObs] -> Type -> Type -> Bool
-equalModuloGivens gs = go
-  where
-    go t1 t2
-        | t1 `eqType` t2 = True
-        | any (matchesPair t1 t2) gs = True
-        | otherwise = case (coreFullView t1, coreFullView t2) of
-            (TyConApp tc1 as1, TyConApp tc2 as2) ->
-                tc1 == tc2 && length as1 == length as2 && and (zipWith go as1 as2)
-            (AppTy f1 a1, AppTy f2 a2) ->
-                go f1 f2 && go a1 a2
-            (TermAppTy f1 a1, TermAppTy f2 a2) ->
-                f1 == f2 && go a1 a2
-            (FunTy af1 ma1 m1 a1 r1, FunTy af2 ma2 m2 a2 r2) ->
-                af1 == af2 && go ma1 ma2 && go m1 m2 && go a1 a2 && go r1 r2
-            (CastTy u1 _, CastTy u2 _) -> go u1 u2
-            _ -> False
-
-    matchesPair u v g =
-        (goLhs g `eqType` u && goRhs g `eqType` v)
-            || (goLhs g `eqType` v && goRhs g `eqType` u)
+     in buildDictEv cls clsArgs [reflExpr]
 
 isSameObsEqKind :: OttEnv -> Type -> Type -> Maybe (Type, Type)
 isSameObsEqKind env lhs rhs =
@@ -888,10 +879,3 @@ traceIO opts msg =
 traceTcMsg :: PluginState -> String -> TcPluginM ()
 traceTcMsg st msg =
     tcPluginIO (traceIO (psOpts st) msg)
-
-filterM :: (Monad m) => (a -> m Bool) -> [a] -> m [a]
-filterM _ [] = pure []
-filterM p (x : xs) = do
-    ok <- p x
-    rest <- filterM p xs
-    pure (if ok then x : rest else rest)

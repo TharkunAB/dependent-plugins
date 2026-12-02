@@ -1,11 +1,13 @@
 cabal-version: 3.4
 name: dependent-ott
-version: 0.1.0.0
-synopsis: Observational Type Theory (OTT) equality library and GHC plugin for Dependent Haskell
+version: 0.2.0.0
+synopsis: Reflection-free Observational Type Theory (OTT) library and GHC plugin for Dependent Haskell
 description:
-  @dependent-ott@ provides an Observational Equality library ('Dependent.OTT')
-  and companion GHC typechecker plugin ('Dependent.Plugin.OTT') for Dependent
-  Haskell (@-XDependentTypes@).
+  @dependent-ott@ provides a reflection-free Observational Type Theory (OTT)
+  equality library ('Dependent.OTT') and companion GHC plugin
+  ('Dependent.Plugin.OTT') for Dependent Haskell (@-XDependentTypes@),
+  following Altenkirch, McBride, and Swierstra (2007) and Pujet and Tabareau
+  (2022).
   .
   'Dependent.OTT' defines the open type family 'ObsEqRep' by structural
   induction on types and wraps it in the poly-kinded injective zero-cost infix
@@ -13,21 +15,22 @@ description:
   automatically so users write @(not . not) :~=: id@. Function equality is
   defined extensionally as pointwise equality
   (@ObsEqRep (a %U -> b) f g = foreach (x :: a) -> (f x :~=: g x)@), giving
-  definitional function extensionality ('funext') and observational
-  isomorphisms ('ObsIso').
+  definitional function extensionality ('funext'), observational isomorphisms
+  ('ObsIso'), structural term coercions ('coePair', 'coeMaybe', 'coeList',
+  'coeEither', 'coeFun'), and heterogeneous observational equality ('HEq').
   .
-  'Dependent.Plugin.OTT' installs both a @typeEvalPlugin@ and a @tcPlugin@:
+  'Dependent.Plugin.OTT' is strictly reflection-free (never reflecting
+  @x :~=: y@ into GHC's judgmental equality @~#@ or @:~:@):
   .
   * @typeEvalPlugin@: automatic structural 'ObsEqRep' reduction for arbitrary
-    user-defined algebraic datatypes (same constructor reduces to field
-    conjunction; distinct constructors reduce to @Void@), structural
-    @ObsEqRep Type@ head reduction, and poly-kinded 'Coe' regularity and
-    structural reduction on pairs, @Maybe@, and lists.
-  * @tcPluginSolve@: observational transport ('substObs', 'substObsSym',
-    'castObs', and bare @[W] p x ~# p y@ from @[G] ObsEqGiven x y@), term
-    coercion ('coe'), and proof irrelevance / UIP ('obsUip'), gated by GHC's
-    totality metadata ('VerdictTotal') under the POPL 2006 fast-and-loose moral
-    contract (Danielsson, Hughes, Jansson, and Gibbons).
+    user-defined algebraic datatypes and @ObsEqRep Type@, plus poly-kinded
+    'Coe' regularity and structural reduction on pairs, @Maybe@, lists, and
+    @Either@.
+  * @tcPluginSolve@: @SProp@-style proof irrelevance / UIP ('obsUip' and bare
+    @[W] p ~# q@ strictly on @x :~=: y@ proofs) and totality-gated explicit
+    term-level eliminators ('coe', 'castObs', 'substObs', 'substObsSym')
+    implemented via @Representational@ casts under the POPL 2006 fast-and-loose
+    moral contract (Danielsson, Hughes, Jansson, and Gibbons).
 
 homepage: https://github.com/TharkunAB/dependent-plugins
 bug-reports: https://github.com/TharkunAB/dependent-plugins/issues

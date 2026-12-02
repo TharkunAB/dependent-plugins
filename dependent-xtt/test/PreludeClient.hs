@@ -7,13 +7,13 @@
 
 {- | Separate-module client exercising ergonomic @(not . not) :~>: id@ directly
 with standard @Prelude@ functions (@not@, @(.)@, @id@) under the default
-POPL 2006 @moral@ policy, with zero manual type applications.
+POPL 2006 @moral@ policy, using strictly reflection-free explicit transport.
 -}
 module PreludeClient (
     preludeNotNotPath,
     preludeTransport,
     preludeTransportSym,
-    preludeTransportBare,
+    preludeTransportAlias,
 ) where
 
 import Prelude (Bool (..), id (..), not (..), (.) (..))
@@ -24,7 +24,6 @@ import Dependent.XTT (
     funExtPath,
     substPath,
     substPathSym,
-    withPath,
     type (:~>:) (..),
  )
 
@@ -36,14 +35,14 @@ preludeNotNotPath = funExtPath go
     go True = ReflPath
     go False = ReflPath
 
--- | Direct transport using @Prelude@ functions without manual type applications.
+-- | Direct reflection-free transport using @Prelude@ functions.
 preludeTransport :: Prop (not . not) -> Prop id
 preludeTransport = substPath preludeNotNotPath
 
--- | Symmetric transport without manual type applications.
+-- | Symmetric reflection-free transport.
 preludeTransportSym :: Prop id -> Prop (not . not)
 preludeTransportSym = substPathSym preludeNotNotPath
 
--- | Bare transport using the prefix 'Path' alias and 'withPath'.
-preludeTransportBare :: Path (not . not) id -> Prop (not . not) -> Prop id
-preludeTransportBare eq px = withPath eq px
+-- | Explicit transport taking the prefix 'Path' alias.
+preludeTransportAlias :: Path (not . not) id -> Prop (not . not) -> Prop id
+preludeTransportAlias = substPath

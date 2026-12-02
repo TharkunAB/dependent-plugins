@@ -1,9 +1,15 @@
 {-# LANGUAGE LambdaCase #-}
 
-{- | GHC @typeEvalPlugin@ and @tcPlugin@ for Exact Type Theory (XTT) path
-equality ("Dependent.XTT").
+{- | Reflection-free GHC @typeEvalPlugin@ and @tcPlugin@ for Exact Type Theory
+(XTT) path equality ("Dependent.XTT").
 
 Install the plugin with @-fplugin=Dependent.Plugin.XTT@.
+
+=== Reflection-free design (not Nuprl/ETT)
+
+This plugin does __not__ perform equality reflection. A path @x :~>: y@ never
+produces a judgmental equality @x ~# y@ or @p x ~# p y@ (@:~:@) in GHC's
+constraint solver.
 
 === Responsibilities
 
@@ -19,17 +25,17 @@ Install the plugin with @-fplugin=Dependent.Plugin.XTT@.
 
 2. __@tcPlugin@__:
    * Discharges boundary-sensitive exactness / UIP ('Dependent.XTT.PathUip',
-     'Dependent.XTT.PathPUip', and bare @[W] p ~# q@ on same-endpoint paths).
-   * Discharges path transport ('Dependent.XTT.PathTransport' and bare
-     @[W] lhs ~# rhs@ modulo in-scope Given 'Dependent.XTT.PathGiven'
-     witnesses).
-   * Discharges term-level line coercion ('Dependent.XTT.XttCoe') under
-     regularity, constant lines, or Given type paths.
+     'Dependent.XTT.PathPUip', and bare @[W] p ~# q@ strictly on
+     same-endpoint paths).
+   * Discharges reflection-free explicit term-level eliminators
+     ('Dependent.XTT.PathTransport', 'Dependent.XTT.PathCast', and
+     'Dependent.XTT.XttCoe') using strict @Representational@ casts (or
+     identity on regularity) — never exposing @~#@ or @:~:@.
 
 === POPL 2006 moral contract
 
-Before emitting any @UnivCo (PluginProv \"dependent-xtt-...\")@ coercion, both
-the @typeEvalPlugin@ and the @tcPlugin@ inspect GHC totality metadata
+Before emitting any rewrite, exactness coercion, or term-level eliminator,
+both the @typeEvalPlugin@ and the @tcPlugin@ inspect GHC totality metadata
 ('GHC.Types.Totality.TotalityInfo') on every function symbol referenced in the
 involved terms. Functions with 'VerdictNotTotal' are always rejected. Under
 @-fplugin-opt=Dependent.Plugin.XTT:strict-total@, every imported function
@@ -93,9 +99,9 @@ Dependent.Plugin.XTT combines two complementary GHC plugin hooks:
    MaybeL, and ListL.
 
 2. tcPlugin (xttTcPlugin) discharges boundary-sensitive exactness (PathUip,
-   PathPUip, and bare p ~# q on same-endpoint paths), path transport
-   (PathTransport and bare p x ~# p y modulo PathGiven), and term-level line
-   coercion (XttCoe).
+   PathPUip, and bare p ~# q strictly on same-endpoint paths) and
+   reflection-free explicit term-level eliminators (PathTransport, PathCast,
+   and XttCoe). Paths are never reflected into ~# or :~:.
 
 Both hooks enforce the POPL 2006 moral contract: every promoted term function
 referenced in a rewrite or constraint is checked via tec_lookup_totality (in
@@ -462,8 +468,8 @@ data XttEnv = XttEnv
     , xeListLTc :: !TyCon
     , xeFunLTc :: !TyCon
     , xeEndpointsLTc :: !TyCon
-    , xeGivenCls :: !Class
     , xeTransCls :: !Class
+    , xeCastCls :: !Class
     , xeCoeCls :: !Class
     , xeUipCls :: !Class
     , xePUipCls :: !Class
@@ -503,8 +509,8 @@ initXttTc args = do
             listLTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "ListL")) >>= tcLookupTyCon
             funLTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "FunL")) >>= tcLookupTyCon
             endpointsLTc <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "EndpointsL")) >>= tcLookupTyCon
-            givenCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathGiven")) >>= tcLookupClass
             transCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathTransport")) >>= tcLookupClass
+            castCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathCast")) >>= tcLookupClass
             coeCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "XttCoe")) >>= tcLookupClass
             uipCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathUip")) >>= tcLookupClass
             pUipCls <- unsafeTcPluginTcM (lookupOrig xttMod (mkTcOcc "PathPUip")) >>= tcLookupClass
@@ -521,8 +527,8 @@ initXttTc args = do
                         listLTc
                         funLTc
                         endpointsLTc
-                        givenCls
                         transCls
+                        castCls
                         coeCls
                         uipCls
                         pUipCls
@@ -531,69 +537,56 @@ initXttTc args = do
         _ -> pure Nothing
     pure (PluginState opts mbEnv)
 
-data GivenPath = MkGivenPath
-    { gpCarrier :: !Type
-    , gpLhs :: !Type
-    , gpRhs :: !Type
-    }
-
 solveXtt :: PluginState -> EvBindsVar -> [Ct] -> [Ct] -> TcPluginM TcPluginSolveResult
 solveXtt _ _ _ [] = pure (TcPluginOk [] [])
-solveXtt st _ givens wanteds = case psEnv st of
+solveXtt st _ _ wanteds = case psEnv st of
     Nothing -> pure (TcPluginOk [] [])
     Just env -> do
-        let rawGivens = harvestGivenPaths env givens
-        validGivens <- filterM (isGivenTotal st) rawGivens
-        solved <- fmap concat (traverse (trySolveWanted st env validGivens) wanteds)
+        solved <- fmap concat (traverse (trySolveWanted st env) wanteds)
         pure (TcPluginOk solved [])
-
-harvestGivenPaths :: XttEnv -> [Ct] -> [GivenPath]
-harvestGivenPaths env = foldr step []
-  where
-    step ct acc = case classifyPredType (ctPred ct) of
-        ClassPred cls [aTy, xTy, yTy]
-            | cls == xeGivenCls env ->
-                MkGivenPath aTy xTy yTy : acc
-        _ -> acc
-
-isGivenTotal :: PluginState -> GivenPath -> TcPluginM Bool
-isGivenTotal st gp =
-    checkTypesTotalityTc (psOpts st) [gpCarrier gp, gpLhs gp, gpRhs gp] >>= \case
-        Right () -> pure True
-        Left err -> do
-            traceTcMsg st ("rejected Given PathGiven: " ++ err)
-            pure False
 
 trySolveWanted ::
     PluginState ->
     XttEnv ->
-    [GivenPath] ->
     Ct ->
     TcPluginM [(EvTerm, Ct)]
-trySolveWanted st env givens ct = case classifyPredType (ctPred ct) of
+trySolveWanted st env ct = case classifyPredType (ctPred ct) of
+    -- 1. Reflection-free explicit [W] PathTransport p x y
     ClassPred cls [aTy, pTy, xTy, yTy]
         | cls == xeTransCls env ->
-            if hasMatchingGiven givens aTy xTy yTy
-                then
-                    checkTypesTotalityTc (psOpts st) [aTy, pTy, xTy, yTy] >>= \case
-                        Left err -> do
-                            traceTcMsg st ("rejected PathTransport: " ++ err)
-                            pure []
-                        Right () -> do
-                            let lhs = mkAppTy pTy xTy
-                                rhs = mkAppTy pTy yTy
-                                ev = mkDictFromRefl cls (xeReflDc env) [aTy, pTy, xTy, yTy] lhs rhs "dependent-xtt-transport"
-                            traceTcMsg st ("solved PathTransport: " ++ showSDocUnsafe (ppr lhs <+> text "~" <+> ppr rhs))
-                            pure [(ev, ct)]
-                else pure []
+            checkTypesTotalityTc (psOpts st) [aTy, pTy, xTy, yTy] >>= \case
+                Left err -> do
+                    traceTcMsg st ("rejected PathTransport: " ++ err)
+                    pure []
+                Right () -> do
+                    let pathTy = mkTyConApp (xePathTc env) [aTy, xTy, yTy]
+                        px = mkAppTy pTy xTy
+                        py = mkAppTy pTy yTy
+                    fwdExpr <- mkStrictCastFun pathTy px py "dependent-xtt-transport"
+                    symExpr <- mkStrictCastFun pathTy py px "dependent-xtt-transport-sym"
+                    let ev = buildDictEv cls [aTy, pTy, xTy, yTy] [fwdExpr, symExpr]
+                    traceTcMsg st ("solved PathTransport: " ++ showSDocUnsafe (ppr px <+> text "<->" <+> ppr py))
+                    pure [(ev, ct)]
+    -- 2. Reflection-free explicit [W] PathCast a b
+    ClassPred cls [aTy, bTy]
+        | cls == xeCastCls env ->
+            checkTypesTotalityTc (psOpts st) [aTy, bTy] >>= \case
+                Left err -> do
+                    traceTcMsg st ("rejected PathCast: " ++ err)
+                    pure []
+                Right () -> do
+                    let pathTy = mkTyConApp (xePathTc env) [liftedTypeKind, aTy, bTy]
+                    fnExpr <- mkStrictCastFun pathTy aTy bTy "dependent-xtt-cast"
+                    let ev = buildDictEv cls [aTy, bTy] [fnExpr]
+                    traceTcMsg st ("solved PathCast: " ++ showSDocUnsafe (ppr aTy <+> text "->" <+> ppr bTy))
+                    pure [(ev, ct)]
+    -- 3. Reflection-free explicit [W] XttCoe l r r' (regularity or constant line ONLY)
     ClassPred cls [lTy, rTy, r'Ty]
         | cls == xeCoeCls env -> do
             let lhsTy = mkTyConApp (xeEvalLineTc env) [lTy, rTy]
                 rhsTy = mkTyConApp (xeEvalLineTc env) [lTy, r'Ty]
-                canSolve =
-                    stripCasts rTy `eqType` stripCasts r'Ty
-                        || isLineConstant env lTy
-                        || hasMatchingGiven givens (typeKind lhsTy) lhsTy rhsTy
+                isReg = stripCasts rTy `eqType` stripCasts r'Ty
+                canSolve = isReg || isLineConstant env lTy
             if canSolve
                 then
                     checkTypesTotalityTc (psOpts st) [lTy, rTy, r'Ty] >>= \case
@@ -601,10 +594,12 @@ trySolveWanted st env givens ct = case classifyPredType (ctPred ct) of
                             traceTcMsg st ("rejected XttCoe: " ++ err)
                             pure []
                         Right () -> do
-                            let ev = mkDictFromRefl cls (xeReflDc env) [lTy, rTy, r'Ty] lhsTy rhsTy "dependent-xtt-coe"
-                            traceTcMsg st ("solved XttCoe: " ++ showSDocUnsafe (ppr lhsTy <+> text "~" <+> ppr rhsTy))
+                            fnExpr <- mkUnaryCastFun lhsTy rhsTy "dependent-xtt-coe"
+                            let ev = buildDictEv cls [lTy, rTy, r'Ty] [fnExpr]
+                            traceTcMsg st ("solved XttCoe: " ++ showSDocUnsafe (ppr lhsTy <+> text "->" <+> ppr rhsTy))
                             pure [(ev, ct)]
                 else pure []
+    -- 4. Boundary-sensitive exactness [W] PathUip p q
     ClassPred cls [aTy, xTy, yTy, pTy, qTy]
         | cls == xeUipCls env ->
             checkTypesTotalityTc (psOpts st) [aTy, xTy, yTy, pTy, qTy] >>= \case
@@ -615,6 +610,7 @@ trySolveWanted st env givens ct = case classifyPredType (ctPred ct) of
                     let ev = mkDictFromRefl cls (xeReflDc env) [aTy, xTy, yTy, pTy, qTy] pTy qTy "dependent-xtt-uip"
                     traceTcMsg st ("solved PathUip: " ++ showSDocUnsafe (ppr pTy <+> text "~" <+> ppr qTy))
                     pure [(ev, ct)]
+    -- 5. Boundary-sensitive exactness [W] PathPUip p q
     ClassPred cls [lTy, xTy, yTy, pTy, qTy]
         | cls == xePUipCls env ->
             checkTypesTotalityTc (psOpts st) [lTy, xTy, yTy, pTy, qTy] >>= \case
@@ -625,38 +621,20 @@ trySolveWanted st env givens ct = case classifyPredType (ctPred ct) of
                     let ev = mkDictFromRefl cls (xeReflDc env) [lTy, xTy, yTy, pTy, qTy] pTy qTy "dependent-xtt-puip"
                     traceTcMsg st ("solved PathPUip: " ++ showSDocUnsafe (ppr pTy <+> text "~" <+> ppr qTy))
                     pure [(ev, ct)]
+    -- 6. Bare boundary-sensitive exactness [W] p ~# q ONLY on same-endpoint paths.
+    --    NEVER reflects x :~>: y into x ~# y or p x ~# p y!
     EqPred NomEq lhs rhs
-        | not (lhs `eqType` rhs) -> trySolveBareEq st env givens ct lhs rhs
+        | not (lhs `eqType` rhs)
+        , samePathEndpoints env lhs rhs ->
+            checkTypesTotalityTc (psOpts st) [typeKind lhs, lhs, rhs] >>= \case
+                Left err -> do
+                    traceTcMsg st ("rejected bare exactness: " ++ err)
+                    pure []
+                Right () -> do
+                    let co = mkPluginNominalCo "dependent-xtt-exactness" lhs rhs
+                    traceTcMsg st ("solved bare exactness/UIP: " ++ showSDocUnsafe (ppr lhs <+> text "~#" <+> ppr rhs))
+                    pure [(evCoercion co, ct)]
     _ -> pure []
-
-trySolveBareEq ::
-    PluginState ->
-    XttEnv ->
-    [GivenPath] ->
-    Ct ->
-    Type ->
-    Type ->
-    TcPluginM [(EvTerm, Ct)]
-trySolveBareEq st env givens ct lhs rhs
-    | samePathEndpoints env lhs rhs =
-        checkTypesTotalityTc (psOpts st) [typeKind lhs, lhs, rhs] >>= \case
-            Left err -> do
-                traceTcMsg st ("rejected bare exactness: " ++ err)
-                pure []
-            Right () -> do
-                let co = mkPluginNominalCo "dependent-xtt-exactness" lhs rhs
-                traceTcMsg st ("solved bare exactness/UIP: " ++ showSDocUnsafe (ppr lhs <+> text "~#" <+> ppr rhs))
-                pure [(evCoercion co, ct)]
-    | not (null givens) && equalModuloGivens givens lhs rhs =
-        checkTypesTotalityTc (psOpts st) [lhs, rhs] >>= \case
-            Left err -> do
-                traceTcMsg st ("rejected bare transport: " ++ err)
-                pure []
-            Right () -> do
-                let co = mkPluginNominalCo "dependent-xtt-transport" lhs rhs
-                traceTcMsg st ("solved bare transport: " ++ showSDocUnsafe (ppr lhs <+> text "~#" <+> ppr rhs))
-                pure [(evCoercion co, ct)]
-    | otherwise = pure []
 
 {- | True iff @lhs@ and @rhs@ have the exact same @Path@ or @PathP@ type
 (including matching endpoints — XTT boundary-sensitive exactness).
@@ -687,49 +665,42 @@ isLineConstant env lTy = case splitTyConApp_maybe (coreFullView lTy) of
             a `eqType` b
     _ -> False
 
-hasMatchingGiven :: [GivenPath] -> Type -> Type -> Type -> Bool
-hasMatchingGiven givens aTy xTy yTy = any match givens
-  where
-    match g =
-        gpCarrier g `eqType` aTy
-            && ( (gpLhs g `eqType` xTy && gpRhs g `eqType` yTy)
-                    || (gpLhs g `eqType` yTy && gpRhs g `eqType` xTy)
-               )
+mkStrictCastFun :: Type -> Type -> Type -> String -> TcPluginM CoreExpr
+mkStrictCastFun pathTy srcTy dstTy prov = unsafeTcPluginTcM $ do
+    uP <- getUniqueM
+    uX <- getUniqueM
+    uWild <- getUniqueM
+    let pId = mkLocalId (mkSystemVarName uP (fsLit "path")) ManyTy pathTy
+        xId = mkLocalId (mkSystemVarName uX (fsLit "x")) ManyTy srcTy
+        wildId = mkLocalId (mkSystemVarName uWild (fsLit "_")) ManyTy pathTy
+        resExpr
+            | srcTy `eqType` dstTy = Var xId
+            | otherwise =
+                Cast (Var xId) (mkUnivCo (PluginProv prov) [] Representational srcTy dstTy)
+        body = Case (Var pId) wildId dstTy [Alt DEFAULT [] resExpr]
+    pure (Lam pId (Lam xId body))
 
--- | Structural equality modulo replacing any subterm matched by a Given 'GivenPath'.
-equalModuloGivens :: [GivenPath] -> Type -> Type -> Bool
-equalModuloGivens givens = go
-  where
-    go :: Type -> Type -> Bool
-    go t1 t2
-        | t1 `eqType` t2 = True
-        | any (matchesPair t1 t2) givens = True
-        | otherwise = case (coreFullView t1, coreFullView t2) of
-            (AppTy f1 a1, AppTy f2 a2) -> go f1 f2 && go a1 a2
-            (TermAppTy f1 a1, TermAppTy f2 a2) -> f1 == f2 && go a1 a2
-            (TyConApp tc1 as1, TyConApp tc2 as2)
-                | tc1 == tc2 && length as1 == length as2 ->
-                    and (zipWith go as1 as2)
-            (CastTy u1 _, u2) -> go u1 u2
-            (u1, CastTy u2 _) -> go u1 u2
-            _
-                | Just (_, m1, _, a1, r1) <- splitFunTy_maybe t1
-                , Just (_, m2, _, a2, r2) <- splitFunTy_maybe t2 ->
-                    go m1 m2 && go a1 a2 && go r1 r2
-            _ -> False
+mkUnaryCastFun :: Type -> Type -> String -> TcPluginM CoreExpr
+mkUnaryCastFun srcTy dstTy prov = unsafeTcPluginTcM $ do
+    uX <- getUniqueM
+    let xId = mkLocalId (mkSystemVarName uX (fsLit "x")) ManyTy srcTy
+        resExpr
+            | srcTy `eqType` dstTy = Var xId
+            | otherwise =
+                Cast (Var xId) (mkUnivCo (PluginProv prov) [] Representational srcTy dstTy)
+    pure (Lam xId resExpr)
 
-    matchesPair :: Type -> Type -> GivenPath -> Bool
-    matchesPair t1 t2 g =
-        (gpLhs g `eqType` t1 && gpRhs g `eqType` t2)
-            || (gpLhs g `eqType` t2 && gpRhs g `eqType` t1)
+buildDictEv :: Class -> [Type] -> [CoreExpr] -> EvTerm
+buildDictEv cls clsArgs methods =
+    let dictDc = tyConSingleDataCon (classTyCon cls)
+     in EvExpr (mkCoreConApps dictDc (map Type clsArgs ++ methods))
 
 mkDictFromRefl :: Class -> DataCon -> [Type] -> Type -> Type -> String -> EvTerm
 mkDictFromRefl cls reflDc clsArgs lhs rhs prov =
     let k = typeKind lhs
         co = mkPluginNominalCo prov rhs lhs
         reflExpr = mkCoreConApps reflDc [Type k, Type lhs, Type rhs, Coercion co]
-        dictDc = tyConSingleDataCon (classTyCon cls)
-     in EvExpr (mkCoreConApps dictDc (map Type clsArgs ++ [reflExpr]))
+     in buildDictEv cls clsArgs [reflExpr]
 
 -- ---------------------------------------------------------------------------
 -- Totality checking (typeEvalPlugin IO via tec_lookup_totality + TcM via Id)
@@ -966,10 +937,3 @@ traceIO opts msg =
 traceTcMsg :: PluginState -> String -> TcPluginM ()
 traceTcMsg st msg =
     tcPluginIO (traceIO (psOpts st) msg)
-
-filterM :: (Monad m) => (a -> m Bool) -> [a] -> m [a]
-filterM _ [] = pure []
-filterM p (x : xs) = do
-    ok <- p x
-    rest <- filterM p xs
-    pure (if ok then x : rest else rest)

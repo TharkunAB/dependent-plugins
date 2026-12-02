@@ -6,18 +6,18 @@
 {-# LANGUAGE ListTuplePuns #-}
 {-# LANGUAGE Modifiers #-}
 {-# LANGUAGE PolyKinds #-}
-{-# LANGUAGE QuantifiedConstraints #-}
 {-# LANGUAGE StandaloneKindSignatures #-}
 {-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -fwrite-source-equations -fwrite-totality #-}
 
-{- | Exact Type Theory (XTT) path equality library for Dependent Haskell.
+{- | Reflection-free Exact Type Theory (XTT) path equality library for Dependent
+Haskell.
 
 This module implements an exact cubical path presentation following Sterling,
-Angiuli, and Gratzer (2022), paired with the companion GHC plugin
-"Dependent.Plugin.XTT" (which installs both a @typeEvalPlugin@ and a
-@tcPlugin@).
+Angiuli, and Gratzer (/Cubical Syntax for Reflection-Free Extensional
+Equality/, FSCD 2019 / JFP 2022), paired with the companion GHC plugin
+"Dependent.Plugin.XTT".
 
 The primary homogeneous path type is the poly-kinded infix operator
 '(:~>:)' (also aliased as 'Path'), which infers the carrier type @a@
@@ -35,22 +35,19 @@ transportProp :: Prop (not . not) -> Prop id
 transportProp = substPath notNotPath
 @
 
-=== Architecture
+=== Reflection-free design (not Nuprl/ETT)
 
-* __Exact cubical interval__: 'I' with endpoints 'I0' and 'I1'.
-* __Type lines__: first-class line constructors ('ConstL', 'PairL', 'MaybeL',
-  'ListL', 'FunL', 'EndpointsL') interpreted by the open type family 'EvalLine'.
-* __Paths and dependent paths__: '(:~>:)' (aliased as 'Path') supports
-  definitional function extensionality ('funExtPath', 'happlyPath') and
-  constructive symmetry and transitivity ('symPath', 'transPath'). 'PathP'
-  lifts paths over arbitrary lines @l@.
-* __Type-level interval evaluation and coercion__: 'PathAt', 'PathPAt', and
-  'CoeI' are reduced by "Dependent.Plugin.XTT"'s @typeEvalPlugin@. Both
-  'PathAt' and 'PathPAt' infer the carrier and endpoints from the path argument
-  (@PathAt p 'I0@).
-* __Boundary-sensitive exactness and transport__: 'pathUip', 'pathPUip',
-  'substPath', 'substPathSym', 'castPath', and 'coePath' are discharged by
-  "Dependent.Plugin.XTT"'s @tcPlugin@ with zero manual type applications.
+Unlike Extensional Type Theory (Nuprl/ETT), @dependent-xtt@ never reflects
+@x :~>: y@ into GHC's judgmental equality @~#@ or @(:~:)@:
+
+* Having @notNotPath :: (not . not) :~>: id@ in scope does __not__ make
+  @(not . not) ~# id@ or @Prop (not . not) ~# Prop id@ hold.
+* Transport ('substPath', 'substPathSym') and coercion ('castPath',
+  'coeEndpoints', 'coePath', 'coeConst', 'coePairL', 'coeMaybeL', 'coeListL',
+  'coeFunL') are always explicit term-level eliminators.
+* "Dependent.Plugin.XTT"'s @tcPlugin@ emits @Nominal@ @~#@ coercions __only__
+  for boundary-sensitive exactness / UIP ('pathUip', 'pathPUip', and bare
+  @[W] p ~# q@ strictly between paths sharing identical endpoints).
 
 === POPL 2006 moral contract
 
@@ -60,7 +57,7 @@ Correct/, POPL 2006), function paths 'FunPath' assert pointwise equality on
 total, finite inputs and abstract over @seq@ on bottoms. Both the
 @typeEvalPlugin@ and the @tcPlugin@ in "Dependent.Plugin.XTT" inspect GHC
 totality metadata ('GHC.Types.Totality.VerdictTotal') before discharging any
-rewrite, transport, coercion, or exactness obligation.
+rewrite, exactness coercion, or term-level eliminator.
 -}
 module Dependent.XTT (
     -- * Exact cubical interval and certified total combinators
@@ -99,13 +96,20 @@ module Dependent.XTT (
     PathPAt,
     CoeI,
 
-    -- * Plugin-discharged transport, line coercion, and boundary-sensitive UIP
-    PathGiven (..),
-    withPath,
+    -- * Pure structural term-level line coercions
+    coeConst,
+    coePairL,
+    coeMaybeL,
+    coeListL,
+    coeFunL,
+
+    -- * Reflection-free explicit transport, line coercion, and exactness / UIP
     PathTransport (..),
     substPath,
     substPathSym,
+    PathCast (..),
     castPath,
+    coeEndpoints,
     XttCoe (..),
     coePath,
     PathUip (..),
@@ -115,8 +119,7 @@ module Dependent.XTT (
 ) where
 
 import Data.Kind (Constraint, Type)
-import Data.Type.Equality ((:~:) (Refl), type (~), type (~~))
-import GHC.Exts (withDict)
+import Data.Type.Equality ((:~:) (Refl), type (~~))
 import GHC.Matchability (U)
 import Prelude (Either (..), Maybe (..))
 
@@ -353,73 +356,113 @@ type CoeI :: forall (l :: Type) (r :: I) (r' :: I) -> EvalLine l r -> EvalLine l
 type family CoeI l r r' x
 
 -- ---------------------------------------------------------------------------
--- Plugin-discharged transport, line coercion, and boundary-sensitive exactness
+-- Pure structural term-level line coercions
 -- ---------------------------------------------------------------------------
 
-{- | Constraint wrapper carrying a constructed '(:~>:)' path into the GHC
-constraint solver context. Introduce this constraint with 'withPath'.
--}
-type PathGiven :: forall {a :: Type}. a -> a -> Constraint
-class PathGiven x y where
-    pathWitness :: x :~>: y
+-- | Pure identity coercion on a constant line @ConstL a@.
+coeConst :: forall (a :: Type) (r :: I) (r' :: I). EvalLine (ConstL a) r -> EvalLine (ConstL a) r'
+coeConst x = x
 
-{- | Bring a constructed '(:~>:)' path into scope as a Given 'PathGiven'
-constraint so "Dependent.Plugin.XTT" can discharge bare @[W] p x ~# p y@
-transport obligations and 'castPath' within the continuation.
--}
-withPath ::
-    forall {a :: Type} {x :: a} {y :: a} {r :: Type}.
-    (x :~>: y) ->
-    ((PathGiven x y) => r) ->
-    r
-withPath = withDict @(PathGiven x y)
+-- | Pure structural coercion on a product line @PairL l1 l2@.
+coePairL ::
+    forall (l1 :: Type) (l2 :: Type) (r :: I) (r' :: I).
+    (EvalLine l1 r -> EvalLine l1 r') ->
+    (EvalLine l2 r -> EvalLine l2 r') ->
+    EvalLine (PairL l1 l2) r ->
+    EvalLine (PairL l1 l2) r'
+coePairL c1 c2 (x, y) = (c1 x, c2 y)
 
-{- | Transport obligation discharged by "Dependent.Plugin.XTT" when a Given
-'PathGiven' witness for @x@ and @y@ is in scope and passes the POPL 2006
-totality gate.
+-- | Pure structural coercion on a 'MaybeL' line.
+coeMaybeL ::
+    forall (l :: Type) (r :: I) (r' :: I).
+    (EvalLine l r -> EvalLine l r') ->
+    EvalLine (MaybeL l) r ->
+    EvalLine (MaybeL l) r'
+coeMaybeL _ Nothing = Nothing
+coeMaybeL c (Just x) = Just (c x)
+
+-- | Pure structural coercion on a 'ListL' line.
+coeListL ::
+    forall (l :: Type) (r :: I) (r' :: I).
+    (EvalLine l r -> EvalLine l r') ->
+    EvalLine (ListL l) r ->
+    EvalLine (ListL l) r'
+coeListL c = go
+  where
+    go [] = []
+    go (x : xs) = c x : go xs
+
+-- | Pure structural coercion on a function line @FunL l1 l2@ (contravariant in domain).
+coeFunL ::
+    forall (l1 :: Type) (l2 :: Type) (r :: I) (r' :: I).
+    (EvalLine l1 r' -> EvalLine l1 r) ->
+    (EvalLine l2 r -> EvalLine l2 r') ->
+    EvalLine (FunL l1 l2) r ->
+    EvalLine (FunL l1 l2) r'
+coeFunL c1 c2 f x = c2 (f (c1 x))
+
+-- ---------------------------------------------------------------------------
+-- Reflection-free explicit transport, line coercion, and exactness / UIP
+-- ---------------------------------------------------------------------------
+
+{- | Reflection-free term-level XTT transport constraint discharged by
+"Dependent.Plugin.XTT" as explicit functions @(x :~>: y) -> p x -> p y@ and
+@(x :~>: y) -> p y -> p x@ subject to the POPL 2006 totality gate.
+
+Never exposes @p x :~: p y@ or @x ~# y@.
 -}
 type PathTransport :: forall {a :: Type}. (a -> Type) -> a -> a -> Constraint
 class PathTransport p x y where
-    pathTransportCo :: p x :~: p y
+    pathTransportFn :: (x :~>: y) -> p x -> p y
+    pathTransportSymFn :: (x :~>: y) -> p y -> p x
 
-{- | Transport a value of type @p x@ to @p y@ directly along a path @x :~>: y@,
-with no manual type applications or 'withPath' wrapper.
--}
+-- | Explicitly transport @p x@ to @p y@ along @x :~>: y@ (reflection-free).
 substPath ::
     forall {a :: Type} {p :: a -> Type} {x :: a} {y :: a}.
-    ((PathGiven x y) => PathTransport p x y) =>
+    (PathTransport p x y) =>
     (x :~>: y) ->
     p x ->
     p y
-substPath eq px = withPath eq (case pathTransportCo @p @x @y of Refl -> px)
+substPath = pathTransportFn
 
--- | Symmetric transport from @p y@ to @p x@ directly along @x :~>: y@.
+-- | Explicitly transport @p y@ to @p x@ symmetrically along @x :~>: y@.
 substPathSym ::
     forall {a :: Type} {p :: a -> Type} {x :: a} {y :: a}.
-    ((PathGiven x y) => PathTransport p y x) =>
+    (PathTransport p x y) =>
     (x :~>: y) ->
     p y ->
     p x
-substPathSym eq py = withPath eq (case pathTransportCo @p @y @x of Refl -> py)
+substPathSym = pathTransportSymFn
 
-{- | Transport a value along a bare nominal equality @p x ~ p y@ discharged by
-"Dependent.Plugin.XTT" from an in-scope 'PathGiven' witness.
+{- | Reflection-free term-level cast along an explicit type path @a :~>: b@,
+implemented via a strict @Representational@ cast (never exposing @a :~: b@).
 -}
-castPath ::
-    forall {a :: Type} {p :: a -> Type} {x :: a} {y :: a}.
-    (p x ~ p y) =>
-    p x ->
-    p y
-castPath px = px
+type PathCast :: Type -> Type -> Constraint
+class PathCast a b where
+    pathCastFn :: (a :~>: b) -> a -> b
 
-{- | Term-level XTT line coercion obligation discharged by
-"Dependent.Plugin.XTT" when @r ~ r'@ (regularity), @l@ is constant across
-endpoints, or a totality-verified Given @PathGiven (EvalLine l r) (EvalLine l r')@
-is in scope.
+-- | Coerce a value from @a@ to @b@ along an explicit type path @a :~>: b@.
+castPath :: forall {a :: Type} {b :: Type}. (PathCast a b) => (a :~>: b) -> a -> b
+castPath = pathCastFn
+
+-- | Coerce along an 'EndpointsL' line given an explicit type path @a :~>: b@.
+coeEndpoints ::
+    forall {a :: Type} {b :: Type}.
+    (PathCast a b) =>
+    (a :~>: b) ->
+    EvalLine (EndpointsL a b) 'I0 ->
+    EvalLine (EndpointsL a b) 'I1
+coeEndpoints = pathCastFn
+
+{- | Reflection-free term-level XTT line coercion obligation discharged by
+"Dependent.Plugin.XTT" as an explicit function @EvalLine l r -> EvalLine l r'@
+ONLY when @r ~ r'@ (regularity) or @l@ is constant across endpoints.
+
+Never emits @EvalLine l r :~: EvalLine l r'@ or @~#@.
 -}
 type XttCoe :: Type -> I -> I -> Constraint
 class XttCoe l r r' where
-    xttCoeProof :: EvalLine l r :~: EvalLine l r'
+    xttCoeFn :: EvalLine l r -> EvalLine l r'
 
 -- | Coerce a value along a type line @l@ from interval point @r@ to @r'@.
 coePath ::
@@ -427,7 +470,7 @@ coePath ::
     (XttCoe l r r') =>
     EvalLine l r ->
     EvalLine l r'
-coePath x = case xttCoeProof @l @r @r' of Refl -> x
+coePath = xttCoeFn @l @r @r'
 
 {- | Boundary-sensitive exactness (UIP) obligation for two homogeneous '(:~>:)'
 paths sharing the exact same carrier @a@ and endpoints @x@ and @y@.

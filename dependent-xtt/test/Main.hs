@@ -8,7 +8,7 @@
 
 module Main (main) where
 
-import Control.Exception (TypeError (..), evaluate, try)
+import Control.Exception (ErrorCall (..), TypeError (..), evaluate, try)
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
 import Prelude (
@@ -49,11 +49,13 @@ import Client (
 import DeferredNegatives (
     badBoolPath,
     badCoeITarget,
+    badNoImplicitTransport,
+    badNoReflectionTerm,
+    badNoReflectionType,
     badNotPathId,
     badPathAtWrongEnd,
     badPathUipDiffEndpoints,
     badStrictTotalUnchecked,
-    badTransportWithoutGiven,
     badXttCoeEndpoints,
  )
 import Defs (
@@ -74,6 +76,12 @@ import Dependent.XTT (
     Nat (..),
     PathP (..),
     castPath,
+    coeConst,
+    coeEndpoints,
+    coeFunL,
+    coeListL,
+    coeMaybeL,
+    coePairL,
     coePath,
     fromEqPath,
     funExtPath,
@@ -90,14 +98,13 @@ import Dependent.XTT (
     substPathSym,
     symPath,
     transPath,
-    withPath,
     (.) (..),
     type (:~>:) (..),
  )
 import PreludeClient (
     preludeNotNotPath,
     preludeTransport,
-    preludeTransportBare,
+    preludeTransportAlias,
     preludeTransportSym,
  )
 
@@ -215,7 +222,7 @@ uipDependentBare ::
 uipDependentBare = Refl
 
 -- ---------------------------------------------------------------------------
--- 5. Totality-gated transport (substPath, substPathSym, bare, castPath), coePath
+-- 5. Reflection-free explicit transport, structural coe, and coePath
 -- ---------------------------------------------------------------------------
 
 transportSubst :: Prop (not . not) -> Prop id
@@ -224,17 +231,17 @@ transportSubst = substPath notNotPath
 transportSubstSym :: Prop id -> Prop (not . not)
 transportSubstSym = substPathSym notNotPath
 
-transportBare :: Prop (not . not) -> Prop id
-transportBare px = withPath notNotPath px
-
-transportSymCast :: Prop id -> Prop (not . not)
-transportSymCast px = withPath notNotPath (castPath px)
-
 transportListRev :: ListProp (reverse . reverse) -> ListProp id
 transportListRev = substPath (revRevPath @Bool)
 
 coeEqualEndpoints :: Bool -> Bool
 coeEqualEndpoints = coePath @(EndpointsL Bool Bool) @'I0 @'I1
+
+castAlongTypePath :: forall a b. (a :~>: b) -> a -> b
+castAlongTypePath = castPath
+
+coeEndpointsAlong :: forall a b. (a :~>: b) -> EvalLine (EndpointsL a b) 'I0 -> EvalLine (EndpointsL a b) 'I1
+coeEndpointsAlong = coeEndpoints
 
 -- ---------------------------------------------------------------------------
 -- Runtime harness
@@ -253,6 +260,14 @@ assertDeferredTypeError label thunk = do
             assert (label ++ " non-empty message") (not (null msg))
         Right _ ->
             error ("Expected deferred TypeError for '" ++ label ++ "', but evaluation succeeded!")
+
+assertErrorCall :: String -> a -> IO ()
+assertErrorCall label thunk = do
+    res <- try @ErrorCall (evaluate thunk)
+    case res of
+        Left _ -> pure ()
+        Right _ ->
+            error ("Expected ErrorCall for '" ++ label ++ "', but evaluation succeeded!")
 
 main :: IO ()
 main = do
@@ -298,6 +313,13 @@ main = do
     assert "clientCoePathConst" (clientCoePathConst True == True && clientCoePathConst False == False)
     assert "clientCoePathReg" (clientCoePathReg @(EndpointsL Bool Int) @'I0 True == True)
     assert "coeEqualEndpoints" (coeEqualEndpoints False == False)
+    assert "castAlongTypePath" (castAlongTypePath (ReflPath :: Bool :~>: Bool) True == True)
+    assert "coeEndpointsAlong" (coeEndpointsAlong (ReflPath :: Bool :~>: Bool) False == False)
+    assert "coeConst" (coeConst @Bool @'I0 @'I1 True == True)
+    assert "coePairL" (coePairL @(ConstL Bool) @(ConstL Nat) @'I0 @'I1 coeConst coeConst (True, Zero) == (True, Zero))
+    assert "coeMaybeL" (coeMaybeL @(ConstL Bool) @'I0 @'I1 coeConst (Just False) == Just False)
+    assert "coeListL" (coeListL @(ConstL Bool) @'I0 @'I1 coeConst [True, False] == [True, False])
+    assert "coeFunL" (coeFunL @(ConstL Bool) @(ConstL Bool) @'I0 @'I1 coeConst coeConst not True == False)
 
     -- 4. Boundary-sensitive exactness / UIP (abstract, concrete, explicit, bare)
     () <- case uipAbstractPath @Bool @'True @'True @'ReflPath @'ReflPath of Refl -> pure ()
@@ -309,24 +331,27 @@ main = do
     _ <- evaluate uipDependentPathP
     _ <- evaluate uipDependentBare
 
-    -- 5. Totality-gated transport (including Prelude client)
+    -- 5. Reflection-free explicit transport (including Prelude client)
     assert "transportSubst preserves payload" (unProp (transportSubst (MkProp 42)) == 42)
     assert "transportSubstSym preserves payload" (unProp (transportSubstSym (MkProp 43)) == 43)
-    assert "transportBare preserves payload" (unProp (transportBare (MkProp 77)) == 77)
-    assert "transportSymCast preserves payload" (unProp (transportSymCast (MkProp 99)) == 99)
     assert "transportListRev preserves payload" (unListProp (transportListRev (MkListProp 123)) == 123)
     assert "preludeTransport preserves payload" (unProp (preludeTransport (MkProp 55)) == 55)
     assert "preludeTransportSym preserves payload" (unProp (preludeTransportSym (MkProp 56)) == 56)
-    assert "preludeTransportBare preserves payload" (unProp (preludeTransportBare preludeNotNotPath (MkProp 57)) == 57)
+    assert "preludeTransportAlias preserves payload" (unProp (preludeTransportAlias preludeNotNotPath (MkProp 57)) == 57)
 
-    -- 6. Negative controls (all 8 deferred type errors must fire)
+    -- 6. Strictness soundness: divergent fake path must fail at runtime
+    assertErrorCall "strict fake path" (castPath (error "fake path" :: Bool :~>: Int) True)
+
+    -- 7. Negative controls (all 10 deferred type errors must fire, including 3 reflection-free checks!)
     assertDeferredTypeError "badBoolPath" badBoolPath
     assertDeferredTypeError "badNotPathId" (happlyPath badNotPathId True)
     assertDeferredTypeError "badPathAtWrongEnd" badPathAtWrongEnd
     assertDeferredTypeError "badCoeITarget" badCoeITarget
     assertDeferredTypeError "badXttCoeEndpoints" (badXttCoeEndpoints True)
     assertDeferredTypeError "badPathUipDiffEndpoints" badPathUipDiffEndpoints
-    assertDeferredTypeError "badTransportWithoutGiven" (badTransportWithoutGiven (MkProp 1))
     assertDeferredTypeError "badStrictTotalUnchecked" (badStrictTotalUnchecked (MkProp 1))
+    assertDeferredTypeError "badNoReflectionTerm" (badNoReflectionTerm notNotPath)
+    assertDeferredTypeError "badNoReflectionType" (badNoReflectionType notNotPath)
+    assertDeferredTypeError "badNoImplicitTransport" (badNoImplicitTransport notNotPath (MkProp 1))
 
-    putStrLn "dependent-xtt-test: ALL PASSED (34 positive + 8 negative controls)"
+    putStrLn "dependent-xtt-test: ALL PASSED (40 positive + 1 strictness + 10 negative controls)"

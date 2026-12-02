@@ -1,33 +1,36 @@
 cabal-version: 3.4
 name: dependent-xtt
-version: 0.1.0.0
-synopsis: Exact Type Theory (XTT) path library and GHC plugin for Dependent Haskell
+version: 0.2.0.0
+synopsis: Reflection-free Exact Type Theory (XTT) path library and GHC plugin for Dependent Haskell
 description:
-  @dependent-xtt@ provides an Exact Type Theory (XTT) path library
-  ('Dependent.XTT') and companion GHC plugin ('Dependent.Plugin.XTT') for
-  Dependent Haskell (@-XDependentTypes@), following Sterling, Angiuli, and
-  Gratzer (2022).
+  @dependent-xtt@ provides a reflection-free Exact Type Theory (XTT) path
+  library ('Dependent.XTT') and companion GHC plugin ('Dependent.Plugin.XTT')
+  for Dependent Haskell (@-XDependentTypes@), following Sterling, Angiuli, and
+  Gratzer (/Cubical Syntax for Reflection-Free Extensional Equality/, FSCD
+  2019 / JFP 2022).
   .
   'Dependent.XTT' defines the exact cubical interval @I@ (@I0@, @I1@),
   first-class type lines ('EvalLine', 'ConstL', 'PairL', 'MaybeL', 'ListL',
   'FunL', 'EndpointsL'), the poly-kinded infix homogeneous path operator
   '(:~>:)' (aliased as 'Path', inferring the carrier type so users write
   @(not . not) :~>: id@) with definitional function extensionality
-  ('funExtPath'), dependent paths ('PathP'), and interval boundary / line
-  coercion families ('PathAt', 'PathPAt', 'CoeI').
+  ('funExtPath'), dependent paths ('PathP'), interval boundary / line coercion
+  families ('PathAt', 'PathPAt', 'CoeI'), and pure structural line coercions
+  ('coeConst', 'coePairL', 'coeMaybeL', 'coeListL', 'coeFunL').
   .
-  'Dependent.Plugin.XTT' installs both a @typeEvalPlugin@ and a @tcPlugin@:
+  'Dependent.Plugin.XTT' is strictly reflection-free (never reflecting
+  @x :~>: y@ into GHC's judgmental equality @~#@ or @:~:@):
   .
   * @typeEvalPlugin@: evaluates poly-kinded 'PathAt' and 'PathPAt' boundary
     rules (@'I0@, @'I1@, constant @'ReflPath@, product paths) and 'CoeI'
     regularity (@CoeI l r r x ==> x@) plus structural coercion on @ConstL@,
     @PairL@, @MaybeL@, and @ListL@.
-  * @tcPluginSolve@: discharges boundary-sensitive exactness / UIP
-    ('pathUip', 'pathPUip', and bare @[W] p ~# q@ on same-endpoint paths),
-    path transport ('substPath', 'substPathSym', 'castPath', and bare
-    @[W] p x ~# p y@), and term-level line coercion ('XttCoe'), gated by GHC's
-    totality metadata ('VerdictTotal') under the POPL 2006 fast-and-loose moral
-    contract (Danielsson, Hughes, Jansson, and Gibbons).
+  * @tcPluginSolve@: discharges boundary-sensitive exactness / UIP ('pathUip',
+    'pathPUip', and bare @[W] p ~# q@ strictly on same-endpoint paths) and
+    totality-gated explicit term-level @Representational@ eliminators
+    ('substPath', 'substPathSym', 'castPath', 'coeEndpoints', 'coePath') under
+    the POPL 2006 fast-and-loose moral contract (Danielsson, Hughes, Jansson,
+    and Gibbons).
 
 homepage: https://github.com/TharkunAB/dependent-plugins
 bug-reports: https://github.com/TharkunAB/dependent-plugins/issues

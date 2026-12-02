@@ -1,22 +1,17 @@
 # dependent-xtt
 
-`dependent-xtt` is an Exact Type Theory (XTT) path library (`Dependent.XTT`) and companion GHC plugin (`Dependent.Plugin.XTT`) for Dependent Haskell (`-XDependentTypes`).
+`dependent-xtt` is a **reflection-free** Exact Type Theory (XTT) path library (`Dependent.XTT`) and companion GHC plugin (`Dependent.Plugin.XTT`) for Dependent Haskell (`-XDependentTypes`).
 
-It follows the exact cubical equality architecture of Sterling, Angiuli, and Gratzer (*Cubical Syntax for Reflection-Free Extensional Equality*, FSCD 2019 / JFP 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
+It follows Sterling, Angiuli, and Gratzer (*Cubical Syntax for Reflection-Free Extensional Equality*, FSCD 2019 / JFP 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
 
-## Primer: What is XTT?
+## Reflection-free design (not Nuprl/ETT)
 
-GHC's built-in equality `(:~:)` is intensional (syntactic): `not . not` and `id` agree on every `Bool`, but GHC cannot prove `(not . not) :~: id` with `Refl`.
+XTT is explicitly designed for **reflection-free** extensional equality (preserving decidable typechecking, unlike Nuprl/ETT's equality reflection rule). `dependent-xtt` enforces this strictly:
 
-Exact Type Theory (XTT) uses **cubical syntax** together with **exactness (boundary-sensitive UIP)**:
-
-- **Interval and paths:** an abstract interval `I` (`I0`, `I1`) models paths `x :~>: y` (and dependent paths `PathP l x y` over type lines `l`) as maps out of `I`.
-- **Boundary equations:** evaluating a path at an endpoint computes directly (`PathAt p 'I0 :~: x`, `PathAt p 'I1 :~: y`).
-- **Regular line coercion:** coercing along a type line from `r` to `r` computes to the identity (`CoeI l r r x :~: x`), even for open `l` and `r`.
-- **Function extensionality:** `FunPath` makes `funExtPath` a constructor rather than an axiom.
-- **Exactness (UIP):** any two paths with the *same* endpoints are equal (`pathUip`, `pathPUip`), eliminating higher coherence towers while still rejecting proofs between distinct endpoints.
-
-In short, OTT computes equality by induction on **types** (`ObsEqRep`), whereas XTT computes equality via **interval endpoints and type lines** (`PathAt`, `CoeI`) and enforces UIP via boundary-sensitive exactness.
+- Constructing `notNotPath :: (not . not) :~>: id` **never** makes `(not . not) ~# id` or `Prop (not . not) ~# Prop id` hold judgmentally in GHC.
+- Both `Refl :: (not . not) :~: id` and `Refl :: Prop (not . not) :~: Prop id` are rejected, and returning a `Prop (not . not)` directly as a `Prop id` is rejected.
+- Transport and coercion are always **explicit** term-level eliminators (`substPath notNotPath px`, `substPathSym notNotPath py`, `castPath eq x`, `coeEndpoints eq x`, `coePath`, or pure structural `coeConst`/`coePairL`/`coeMaybeL`/`coeListL`/`coeFunL`).
+- `Dependent.Plugin.XTT`'s `tcPlugin` emits `Nominal` `~#` coercions **only** for boundary-sensitive exactness / UIP (`PathUip`, `PathPUip`, and bare `p ~# q` strictly when `p` and `q` share identical path type and endpoints). Explicit eliminators (`PathTransport`, `PathCast`, `XttCoe`) return strict term-level functions implemented via `Representational` casts (or identity on reflexive regularity) — never `:~:` or `~#`.
 
 ## Quick example
 
@@ -55,6 +50,7 @@ notNotPath = funExtPath go
 
 data Prop (f :: Bool -> Bool) = MkProp Int
 
+-- Explicit reflection-free transport (Prop (not . not) and Prop id stay distinct)
 transportProp :: Prop (not . not) -> Prop id
 transportProp = substPath notNotPath
 
@@ -81,20 +77,21 @@ pairUip = pathUip
   - `type (:~>:) :: forall {a :: Type}. a -> a -> Type`: poly-kinded infix homogeneous path operator (also aliased as `Path` and explicit-carrier `PathOf`), with `ReflPath`, `FunPath` (definitional function extensionality `funExtPath`), `PairPath`, `JustPath`, `ConsPath`, `LeftPath`, `RightPath`, plus constructive `symPath`, `transPath`, `happlyPath`, and `fromEqPath`.
   - `PathP l x y`: dependent paths over a line `l` (`ReflPathP`, `FromPath`, `PairPathP`, `DiagPathP`).
   - `PathAt p i`, `PathPAt p i`, `CoeI l r r' x`: open type families reduced by `typeEvalPlugin`, with `PathAt` and `PathPAt` inferring carriers and endpoints from `p`.
-  - `PathGiven`, `withPath`, `PathTransport`, `substPath`, `substPathSym`, `castPath`, `XttCoe`, `coePath`, `PathUip`, `pathUip`, `PathPUip`, `pathPUip` — all with inferred kind/type arguments.
+  - Pure structural line coercions (`coeConst`, `coePairL`, `coeMaybeL`, `coeListL`, `coeFunL`) and explicit reflection-free eliminators (`substPath`, `substPathSym`, `castPath`, `coeEndpoints`, `coePath`, `pathUip`, `pathPUip`).
 - **`Dependent.Plugin.XTT`**:
   - **`typeEvalPlugin`**: evaluates `PathAt` and `PathPAt` boundary equations (`@ 'I0`, `@ 'I1`, constant `'ReflPath` / `'ReflPathP`, `'FromPath`, `'PairPath` / `'PairPathP`), `CoeI` regularity (`CoeI l r r x ==> x`), and structural `CoeI` on `ConstL`, `PairL`, `MaybeL`, and `ListL`.
-  - **`tcPlugin`**: discharges boundary-sensitive exactness / UIP (`PathUip`, `PathPUip`, and bare `p ~# q` between same-endpoint paths), path transport (`PathTransport`, bare `p x ~# p y`), and term-level line coercion (`XttCoe`).
+  - **`tcPlugin`**: discharges boundary-sensitive exactness / UIP (`PathUip`, `PathPUip`, and bare `p ~# q` strictly between same-endpoint paths) and totality-gated explicit term-level `Representational` eliminators (`PathTransport`, `PathCast`, `XttCoe`).
 
 ## Comparison with `dependent-ott`
 
 | Aspect | `dependent-ott` (OTT) | `dependent-xtt` (XTT) |
 | --- | --- | --- |
 | Primary infix operator | `x :~=: y` (`ObsEq` alias) | `x :~>: y` (`Path` alias) |
+| Equality reflection | **None** (strictly reflection-free) | **None** (strictly reflection-free) |
 | Core equality | Type-directed structural `ObsEqRep` (`newtype` wrapper `(:~=:)` ) | Cubical interval `I` + `(:~>:)` / `PathP` with boundary evaluation |
 | Function extensionality | `ObsEqRep (a %U -> b) f g = foreach (x :: a) -> (f x :~=: g x)` | `FunPath :: (foreach (x :: a) -> f x :~>: g x) -> (f :~>: g)` |
 | Type-level `typeEvalPlugin` | User-ADT `ObsEqRep`, `ObsEqRep Type`, `Coe p x` regularity & structural rules | `PathAt p i` / `PathPAt p i` boundary equations, `CoeI` regularity & line rules |
-| Uniqueness of proofs | Proof irrelevance on `x :~=: y` (`obsUip`) | Boundary-sensitive exactness on `(:~>:)` / `PathP` (`pathUip`, `pathPUip`, bare `p ~# q`) |
+| Uniqueness of proofs | `SProp` proof irrelevance on `x :~=: y` (`obsUip`) | Boundary-sensitive exactness on `(:~>:)` / `PathP` (`pathUip`, `pathPUip`, bare `p ~# q`) |
 | Soundness contract | POPL 2006 moral contract (`VerdictTotal` totality gate) | POPL 2006 moral contract (`VerdictTotal` totality gate) |
 
 ## POPL 2006 moral contract
@@ -103,10 +100,11 @@ Haskell permits non-termination and strictness observation (`seq undefined ()` v
 
 - Function paths `FunPath` assert pointwise agreement on total, finite inputs (`foreach (x :: a) -> (f x :~>: g x)`).
 - They abstract over `seq` observation of `undefined` versus `\x -> undefined`.
-- Both the `typeEvalPlugin` (`tec_lookup_totality`) and the `tcPlugin` (`totalityInfo`) check GHC totality metadata (`GHC.Types.Totality`) on every function referenced in reduced or transported terms before emitting a `UnivCo (PluginProv "dependent-xtt-...")` coercion:
+- Both the `typeEvalPlugin` (`tec_lookup_totality`) and the `tcPlugin` (`totalityInfo`) check GHC totality metadata (`GHC.Types.Totality`) on every function referenced in reduced or transported terms before discharging any rewrite, exactness coercion, or term-level eliminator:
   - Functions with `VerdictNotTotal` are always rejected.
   - Under the default `moral` policy, `VerdictTotal` and `TotalityUnchecked` (allowing standard `Prelude` functions like `not`, `(.)`, and `id`) are accepted.
   - Under `-fplugin-opt=Dependent.Plugin.XTT:strict-total`, every imported function referenced in a reduced or transported term must carry `VerdictTotal` (compile defining modules with `-fwrite-totality`, or use the certified combinators re-exported from `Dependent.XTT`).
+- Term-level eliminators (`substPath`, `substPathSym`, `castPath`, `coeEndpoints`) force the path witness to WHNF before casting, so passing a divergent fake path diverges rather than coercing silently.
 
 ## Plugin options
 

@@ -1,5 +1,21 @@
 # Revision history for dependent-xtt
 
+## 0.2.0.0 -- 2026-12-02
+
+* Remove Nuprl/ETT equality reflection completely: delete `PathGiven` and
+  `withPath`, and never reflect `x :~>: y` into GHC's judgmental equality
+  `~#` or `(:~:)`.
+* Restrict `Dependent.Plugin.XTT`'s `tcPlugin` to boundary-sensitive exactness
+  / UIP (`PathUip`, `PathPUip`, and bare `p ~# q` strictly on same-endpoint
+  paths) and totality-gated explicit term-level `Representational` eliminators
+  (`PathTransport` / `substPath` / `substPathSym`, `PathCast` / `castPath` /
+  `coeEndpoints`, and `XttCoe` / `coePath`).
+* Add pure structural term-level line coercions (`coeConst`, `coePairL`,
+  `coeMaybeL`, `coeListL`, `coeFunL`).
+* Add negative control tests proving `not . not :~: id`,
+  `Prop (not . not) :~: Prop id`, and implicit transport without `substPath`
+  are all rejected.
+
 ## 0.1.0.0 -- 2026-12-02
 
-* Initial release of `dependent-xtt`: Exact Type Theory (XTT) path library (`Dependent.XTT`) and GHC `typeEvalPlugin` + `tcPlugin` (`Dependent.Plugin.XTT`) for Dependent Haskell.
+* Initial release of `dependent-xtt` (`Dependent.XTT` and `Dependent.Plugin.XTT`).

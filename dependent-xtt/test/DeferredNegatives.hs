@@ -6,10 +6,14 @@
 {-# OPTIONS_GHC -fdefer-type-errors -Wno-deferred-type-errors #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.XTT -fplugin-opt=Dependent.Plugin.XTT:strict-total #-}
 
-{- | Negative control tests compiled with @-fdefer-type-errors@ so the runner
-verifies that invalid paths, mismatched boundaries, wrong 'CoeI' targets,
-non-constant 'coePath', mismatched-endpoint UIP, missing Givens, and unchecked
-functions under @strict-total@ are all rejected at typecheck time.
+{- | Negative control tests compiled with @-fdefer-type-errors@ verifying:
+
+1. Invalid paths, mismatched boundaries, wrong 'CoeI' targets, non-constant
+   'coePath', mismatched-endpoint UIP, and unchecked functions under
+   @strict-total@ are rejected at typecheck time.
+2. __Reflection-free guarantee (not Nuprl/ETT)__: having a path
+   @(not . not) :~>: id@ in scope __never__ reflects into GHC's judgmental
+   equality @:~:@ / @~#@ or permits implicit transport.
 -}
 module DeferredNegatives (
     badBoolPath,
@@ -18,8 +22,10 @@ module DeferredNegatives (
     badCoeITarget,
     badXttCoeEndpoints,
     badPathUipDiffEndpoints,
-    badTransportWithoutGiven,
     badStrictTotalUnchecked,
+    badNoReflectionTerm,
+    badNoReflectionType,
+    badNoImplicitTransport,
 ) where
 
 import Data.Type.Equality ((:~:) (Refl), (:~~:) (HRefl))
@@ -32,7 +38,6 @@ import Dependent.XTT (
     EndpointsL,
     I (..),
     PathAt,
-    PathTransport (..),
     coePath,
     funExtPath,
     id (..),
@@ -73,10 +78,6 @@ badPathUipDiffEndpoints ::
         :~~: ('ReflPath :: 'False :~>: 'False)
 badPathUipDiffEndpoints = HRefl
 
--- | Direct 'PathTransport' without an in-scope 'PathGiven' witness must be rejected.
-badTransportWithoutGiven :: Prop (not . not) -> Prop id
-badTransportWithoutGiven px = case pathTransportCo @Prop @(not . not) @id of Refl -> px
-
 -- | Under @strict-total@, transport across an unchecked function must be rejected.
 badStrictTotalUnchecked :: Prop (uncheckedNot . uncheckedNot) -> Prop id
 badStrictTotalUnchecked = substPath pf
@@ -87,3 +88,18 @@ badStrictTotalUnchecked = substPath pf
     go :: foreach (b :: Bool) -> (uncheckedNot . uncheckedNot) b :~>: id b
     go True = ReflPath
     go False = ReflPath
+
+-- | Reflection-free check: a path @(not . not) :~>: id@ MUST NOT reflect
+-- into judgmental @(not . not) :~: id@.
+badNoReflectionTerm :: ((not . not) :~>: id) -> (not . not) :~: id
+badNoReflectionTerm _ = Refl
+
+-- | Reflection-free check: a path @(not . not) :~>: id@ MUST NOT reflect
+-- into judgmental @Prop (not . not) :~: Prop id@.
+badNoReflectionType :: ((not . not) :~>: id) -> Prop (not . not) :~: Prop id
+badNoReflectionType _ = Refl
+
+-- | Reflection-free check: returning @Prop (not . not)@ directly as @Prop id@
+-- without explicit 'substPath' MUST be rejected.
+badNoImplicitTransport :: ((not . not) :~>: id) -> Prop (not . not) -> Prop id
+badNoImplicitTransport _ px = px

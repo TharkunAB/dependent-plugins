@@ -1,14 +1,13 @@
 {-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
-{-# LANGUAGE GADTs #-}
 {-# LANGUAGE ListTuplePuns #-}
-{-# LANGUAGE Modifiers #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.OTT -fplugin-opt=Dependent.Plugin.OTT:strict-total #-}
 
-{- | Separate-module client verifying that "Dependent.OTT" and
-"Dependent.Plugin.OTT" work across module boundaries with both @typeEvalPlugin@
-and @tcPlugin@ under @strict-total@.
+{- | Separate-module client verifying that "Dependent.Plugin.OTT"'s
+@typeEvalPlugin@ and @tcPlugin@ work across module boundaries with inferred
+kinds and zero manual type applications.
 -}
 module Client (
     clientColorBoxEq,
@@ -22,7 +21,7 @@ module Client (
 
 import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
-import Prelude (Bool (..), Maybe (..))
+import Prelude (Bool, Maybe (..))
 
 import Defs (Box (..), Color (..))
 import Dependent.OTT (
@@ -32,55 +31,54 @@ import Dependent.OTT (
     CoeMaybeElem,
     CoeSnd,
     HasObsEq,
-    ObsEq (..),
     coe,
     cohRefl,
+    type (:~=:) (..),
  )
 
--- | Automatic nested user-ADT reduction via @typeEvalPlugin@ in a separate client.
-clientColorBoxEq :: ObsEq (Box Color) ('MkBox 'R 'G) ('MkBox 'R 'G)
+-- | Nested user-ADT '(:~=:)' reduced automatically by @typeEvalPlugin@.
+clientColorBoxEq :: 'MkBox 'R 'G :~=: 'MkBox 'R 'G
 clientColorBoxEq = MkObsEq (MkObsEq (), MkObsEq ())
 
--- | Open regularity: @Coe a a p x ==> x@ for arbitrary polymorphic @a@, @p@, @x@.
+-- | Open regularity: @Coe p x ==> x@ for any open type @a@ and proof @p :: a :~=: a@.
 clientCoeRegularity ::
-    forall (a :: Type) (p :: ObsEq Type a a) (x :: a).
-    Coe a a p x :~: x
+    forall (a :: Type) (p :: a :~=: a) (x :: a).
+    Coe p x :~: x
 clientCoeRegularity = Refl
 
--- | Structural pair coercion via @typeEvalPlugin@.
+-- | Pair coercion distributes into component 'Coe' via 'CoeFst' and 'CoeSnd'.
 clientCoePair ::
     forall
         (a1 :: Type)
         (b1 :: Type)
         (a2 :: Type)
         (b2 :: Type)
-        (p :: ObsEq Type (a1, b1) (a2, b2))
+        (p :: (a1, b1) :~=: (a2, b2))
         (x :: a1)
         (y :: b1).
-    Coe (a1, b1) (a2, b2) p '(x, y)
-        :~: '(Coe a1 a2 (CoeFst a1 b1 a2 b2 p) x, Coe b1 b2 (CoeSnd a1 b1 a2 b2 p) y)
+    Coe p '(x, y) :~: '(Coe (CoeFst p) x, Coe (CoeSnd p) y)
 clientCoePair = Refl
 
--- | Structural @Maybe@ coercion via @typeEvalPlugin@.
+-- | Structural 'Coe' on @Maybe@ pushes coercion inside @'Just@.
 clientCoeMaybeJust ::
-    forall (a :: Type) (b :: Type) (p :: ObsEq Type (Maybe a) (Maybe b)) (x :: a).
-    Coe (Maybe a) (Maybe b) p ('Just x) :~: 'Just (Coe a b (CoeMaybeElem a b p) x)
+    forall (a :: Type) (b :: Type) (p :: Maybe a :~=: Maybe b) (x :: a).
+    Coe p ('Just x) :~: 'Just (Coe (CoeMaybeElem p) x)
 clientCoeMaybeJust = Refl
 
--- | Structural list coercion via @typeEvalPlugin@.
+-- | Structural 'Coe' on lists pushes coercion onto head and tail.
 clientCoeListCons ::
-    forall (a :: Type) (b :: Type) (p :: ObsEq Type [a] [b]) (x :: a) (xs :: [a]).
-    Coe [a] [b] p (x ': xs) :~: (Coe a b (CoeListElem a b p) x ': Coe [a] [b] p xs)
+    forall (a :: Type) (b :: Type) (p :: [a] :~=: [b]) (x :: a) (xs :: [a]).
+    Coe p (x ': xs) :~: (Coe (CoeListElem p) x ': Coe p xs)
 clientCoeListCons = Refl
 
--- | Coherence on reflexive coercion discharged via @typeEvalPlugin@ regularity.
+-- | Coherence of reflexive coercion: @Coe p x :~=: x@ for any open @a@.
 clientCohRefl ::
-    forall (a :: Type) (p :: ObsEq Type a a).
+    forall (a :: Type) (p :: a :~=: a).
     (HasObsEq a) =>
     foreach (x :: a) ->
-    ObsEq a (Coe a a p x) x
-clientCohRefl x = cohRefl @a @p x
+    Coe p x :~=: x
+clientCohRefl x = cohRefl x
 
--- | Term-level 'coe' along reflexive type observational equality.
+-- | Term-level 'coe' along @Bool :~=: Bool@ with zero type applications.
 clientTermCoe :: Bool -> Bool
-clientTermCoe = coe (MkObsEq () :: ObsEq Type Bool Bool)
+clientTermCoe = coe (MkObsEq () :: Bool :~=: Bool)

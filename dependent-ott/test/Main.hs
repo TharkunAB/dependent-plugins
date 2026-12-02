@@ -4,6 +4,7 @@
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ListTuplePuns #-}
 {-# LANGUAGE Modifiers #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.OTT -fplugin-opt=Dependent.Plugin.OTT:strict-total #-}
 
 module Main (main) where
@@ -60,7 +61,6 @@ import Dependent.OTT (
     Coe,
     HasObsEq (..),
     Nat (..),
-    ObsEq (..),
     ObsIso (..),
     Void,
     castObs,
@@ -76,18 +76,26 @@ import Dependent.OTT (
     reverse (..),
     shunt (..),
     substObs,
+    substObsSym,
     withObsEq,
     (.) (..),
+    type (:~=:) (..),
+ )
+import PreludeClient (
+    preludeNotNotId,
+    preludeTransport,
+    preludeTransportBare,
+    preludeTransportSym,
  )
 
 -- ---------------------------------------------------------------------------
 -- 1. Function extensionality and observational isomorphisms on Bool
 -- ---------------------------------------------------------------------------
 
-notNotEqId :: ObsEq (Bool %U -> Bool) (not . not) id
+notNotEqId :: (not . not) :~=: id
 notNotEqId = funext go
   where
-    go :: foreach (b :: Bool) -> ObsEq Bool ((not . not) b) (id b)
+    go :: foreach (b :: Bool) -> (not . not) b :~=: id b
     go True = MkObsEq ()
     go False = MkObsEq ()
 
@@ -101,10 +109,10 @@ notSelfIso = MkObsIso not not notNotEqId notNotEqId
 mapIdEqId ::
     forall a.
     (HasObsEq a) =>
-    ObsEq ([a] %U -> [a]) (map id) id
+    map (id @a) :~=: id
 mapIdEqId = funext go
   where
-    go :: foreach (xs :: [a]) -> ObsEq [a] (map id xs) xs
+    go :: foreach (xs :: [a]) -> map id xs :~=: xs
     go [] = MkObsEq ()
     go (x : xs) = MkObsEq (obsRefl x, go xs)
 
@@ -112,14 +120,14 @@ shuntInvol ::
     forall a.
     (HasObsEq a) =>
     foreach (xs :: [a]) (ys :: [a]) ->
-    ObsEq [a] (shunt (shunt xs ys) '[]) (shunt ys xs)
+    shunt (shunt xs ys) '[] :~=: shunt ys xs
 shuntInvol [] ys = obsRefl (shunt ys [])
 shuntInvol (x : xs) ys = shuntInvol xs (x : ys)
 
 revRevEqId ::
     forall a.
     (HasObsEq a) =>
-    ObsEq ([a] %U -> [a]) (reverse . reverse) id
+    (reverse @a . reverse @a) :~=: id
 revRevEqId = funext (\xs -> shuntInvol xs [])
 
 reverseSelfIso :: forall a. (HasObsEq a) => ObsIso [a] [a]
@@ -128,55 +136,59 @@ reverseSelfIso =
      in MkObsIso reverse reverse pf pf
 
 -- ---------------------------------------------------------------------------
--- 3. Automatic user-ADT, ObsEq Type, and Coe reduction via typeEvalPlugin
+-- 3. Automatic user-ADT, Type, and Coe reduction via typeEvalPlugin
 -- ---------------------------------------------------------------------------
 
-colorSame :: ObsEq Color 'R 'R
+colorSame :: 'R :~=: 'R
 colorSame = MkObsEq ()
 
-colorDiffVoid :: ObsEq Color 'R 'G -> Void
+colorDiffVoid :: ('R :~=: 'G) -> Void
 colorDiffVoid (MkObsEq v) = v
 
-boxSame :: ObsEq (Box Bool) ('MkBox 'True 'False) ('MkBox 'True 'False)
+boxSame :: 'MkBox 'True 'False :~=: 'MkBox 'True 'False
 boxSame = MkObsEq (MkObsEq (), MkObsEq ())
 
-taggedSame :: ObsEq (Tagged Bool Nat) ('TagRight ('Succ 'Zero)) ('TagRight ('Succ 'Zero))
+taggedSame ::
+    ('TagRight ('Succ 'Zero) :: Tagged Bool Nat)
+        :~=: 'TagRight ('Succ 'Zero)
 taggedSame = MkObsEq (MkObsEq (MkObsEq ()))
 
-taggedDiffVoid :: ObsEq (Tagged Bool Nat) ('TagLeft 'True) ('TagRight 'Zero) -> Void
+taggedDiffVoid ::
+    (('TagLeft 'True :: Tagged Bool Nat) :~=: 'TagRight 'Zero) ->
+    Void
 taggedDiffVoid (MkObsEq v) = v
 
-typeSame :: ObsEq Type (Maybe Bool) (Maybe Bool)
+typeSame :: Maybe Bool :~=: Maybe Bool
 typeSame = MkObsEq (MkObsEq ())
 
-typeArrowSame :: ObsEq Type (Bool %U -> Nat) (Bool %U -> Nat)
+typeArrowSame :: (Bool %U -> Nat) :~=: (Bool %U -> Nat)
 typeArrowSame = MkObsEq (MkObsEq (), MkObsEq ())
 
-typeDiffVoid :: ObsEq Type Bool Ordering -> Void
+typeDiffVoid :: (Bool :~=: Ordering) -> Void
 typeDiffVoid (MkObsEq v) = v
 
 coeMaybeNothing ::
-    forall (a :: Type) (b :: Type) (p :: ObsEq Type (Maybe a) (Maybe b)).
-    Coe (Maybe a) (Maybe b) p 'Nothing :~: 'Nothing
+    forall (a :: Type) (b :: Type) (p :: Maybe a :~=: Maybe b).
+    Coe p 'Nothing :~: 'Nothing
 coeMaybeNothing = Refl
 
 coeListNil ::
-    forall (a :: Type) (b :: Type) (p :: ObsEq Type [a] [b]).
-    Coe [a] [b] p '[] :~: '[]
+    forall (a :: Type) (b :: Type) (p :: [a] :~=: [b]).
+    Coe p '[] :~: '[]
 coeListNil = Refl
 
-flipUnflipEqId :: ObsEq (Color %U -> Color) (flipColor . unflipColor) id
+flipUnflipEqId :: (flipColor . unflipColor) :~=: id
 flipUnflipEqId = funext go
   where
-    go :: foreach (c :: Color) -> ObsEq Color ((flipColor . unflipColor) c) (id c)
+    go :: foreach (c :: Color) -> (flipColor . unflipColor) c :~=: id c
     go R = MkObsEq ()
     go G = MkObsEq ()
     go B = MkObsEq ()
 
-unflipFlipEqId :: ObsEq (Color %U -> Color) (unflipColor . flipColor) id
+unflipFlipEqId :: (unflipColor . flipColor) :~=: id
 unflipFlipEqId = funext go
   where
-    go :: foreach (c :: Color) -> ObsEq Color ((unflipColor . flipColor) c) (id c)
+    go :: foreach (c :: Color) -> (unflipColor . flipColor) c :~=: id c
     go R = MkObsEq ()
     go G = MkObsEq ()
     go B = MkObsEq ()
@@ -185,31 +197,31 @@ colorFlipIso :: ObsIso Color Color
 colorFlipIso = MkObsIso flipColor unflipColor flipUnflipEqId unflipFlipEqId
 
 -- ---------------------------------------------------------------------------
--- 4. Totality-gated transport (substObs, castObs, bare), coe, and UIP
+-- 4. Totality-gated transport (substObs, substObsSym, bare, castObs), coe, UIP
 -- ---------------------------------------------------------------------------
 
 transportSubst :: Prop (not . not) -> Prop id
-transportSubst px = withObsEq notNotEqId (substObs @(Bool %U -> Bool) @Prop @(not . not) @id px)
+transportSubst = substObs notNotEqId
+
+transportSubstSym :: Prop id -> Prop (not . not)
+transportSubstSym = substObsSym notNotEqId
 
 transportBare :: Prop (not . not) -> Prop id
 transportBare px = withObsEq notNotEqId px
 
 transportSymCast :: Prop id -> Prop (not . not)
-transportSymCast px = withObsEq notNotEqId (castObs @(Bool %U -> Bool) @Prop @id @(not . not) px)
+transportSymCast px = withObsEq notNotEqId (castObs px)
 
 transportListRev :: ListProp (reverse . reverse) -> ListProp id
-transportListRev px =
-    withObsEq
-        (revRevEqId @Bool)
-        (substObs @([Bool] %U -> [Bool]) @ListProp @(reverse . reverse) @id px)
+transportListRev = substObs (revRevEqId @Bool)
 
-coeGivenType :: forall a b. ObsEq Type a b -> a -> b
-coeGivenType eq x = withObsEq eq (coe eq x)
+coeGivenType :: forall a b. (a :~=: b) -> a -> b
+coeGivenType = coe
 
 uipBoolTrue ::
-    ('MkObsEq '() :: ObsEq Bool 'True 'True)
-        :~: ('MkObsEq '() :: ObsEq Bool 'True 'True)
-uipBoolTrue = obsUip @Bool @'True @'True @('MkObsEq '()) @('MkObsEq '())
+    ('MkObsEq '() :: 'True :~=: 'True)
+        :~: ('MkObsEq '() :: 'True :~=: 'True)
+uipBoolTrue = obsUip
 
 -- ---------------------------------------------------------------------------
 -- Runtime harness
@@ -231,9 +243,10 @@ assertDeferredTypeError label thunk = do
 
 main :: IO ()
 main = do
-    -- 1. Bool funext + ObsIso + HasObsEq
+    -- 1. Bool funext + ObsIso + HasObsEq + Prelude client
     () <- case happly notNotEqId True of MkObsEq () -> pure ()
     () <- case happly notNotEqId False of MkObsEq () -> pure ()
+    () <- case happly preludeNotNotId True of MkObsEq () -> pure ()
     () <- case obsSym True True (obsTrans True True True (obsRefl True) (obsRefl True)) of
         MkObsEq () -> pure ()
     case obsIsoSym notSelfIso of
@@ -251,7 +264,7 @@ main = do
         MkObsIso f g _ _ ->
             assert "reverseSelfIso round-trip" (f (g [True, False, True]) == [True, False, True])
 
-    -- 3. Automatic user-ADT, ObsEq Type, and Coe reduction via typeEvalPlugin
+    -- 3. Automatic user-ADT, Type, and Coe reduction via typeEvalPlugin
     () <- case colorSame of MkObsEq () -> pure ()
     () <- case boxSame of MkObsEq (MkObsEq (), MkObsEq ()) -> pure ()
     () <- case taggedSame of MkObsEq (MkObsEq (MkObsEq ())) -> pure ()
@@ -273,12 +286,16 @@ main = do
         MkObsIso f g _ _ ->
             assert "colorFlipIso round-trip" (f (g R) == R && f (g G) == G && f (g B) == B)
 
-    -- 4. Totality-gated transport, coe, and UIP
+    -- 4. Totality-gated transport (including Prelude client), coe, and UIP
     assert "transportSubst preserves payload" (unProp (transportSubst (MkProp 42)) == 42)
+    assert "transportSubstSym preserves payload" (unProp (transportSubstSym (MkProp 43)) == 43)
     assert "transportBare preserves payload" (unProp (transportBare (MkProp 77)) == 77)
     assert "transportSymCast preserves payload" (unProp (transportSymCast (MkProp 99)) == 99)
     assert "transportListRev preserves payload" (unListProp (transportListRev (MkListProp 123)) == 123)
-    assert "coeGivenType Bool" (coeGivenType (MkObsEq () :: ObsEq Type Bool Bool) False == False)
+    assert "preludeTransport preserves payload" (unProp (preludeTransport (MkProp 55)) == 55)
+    assert "preludeTransportSym preserves payload" (unProp (preludeTransportSym (MkProp 56)) == 56)
+    assert "preludeTransportBare preserves payload" (unProp (preludeTransportBare preludeNotNotId (MkProp 57)) == 57)
+    assert "coeGivenType Bool" (coeGivenType (MkObsEq () :: Bool :~=: Bool) False == False)
     () <- case uipBoolTrue of Refl -> pure ()
 
     -- 5. Negative controls (all 7 deferred type errors must fire)
@@ -290,4 +307,4 @@ main = do
     assertDeferredTypeError "badTransportWithoutGiven" (badTransportWithoutGiven (MkProp 1))
     assertDeferredTypeError "badStrictTotalUnchecked" (badStrictTotalUnchecked (MkProp 1))
 
-    putStrLn "dependent-ott-test: ALL PASSED (18 positive + 7 negative controls)"
+    putStrLn "dependent-ott-test: ALL PASSED (22 positive + 7 negative controls)"

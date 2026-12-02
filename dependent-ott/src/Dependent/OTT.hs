@@ -7,7 +7,10 @@
 {-# LANGUAGE Modifiers #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE QuantifiedConstraints #-}
+{-# LANGUAGE StandaloneKindSignatures #-}
 {-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -fwrite-source-equations -fwrite-totality #-}
 
@@ -20,22 +23,38 @@ Maintainer  : mpg@mpg.is
 Observational equality for Dependent Haskell (@-XDependentTypes@), following
 Altenkirch, McBride, and Swierstra (2007) and Pujet and Tabareau (2022).
 
-The open type family 'ObsEqRep' computes the observational equality witness
-type by structural induction on the carrier type @a@. The exported zero-cost
-wrapper @newtype 'ObsEq' a x y = 'MkObsEq' ('ObsEqRep' a x y)@ restores
-type-constructor injectivity in @a@, @x@, and @y@ so 'obsRefl', 'obsSym',
-'obsTrans', 'funext', and 'happly' infer type arguments without manual
-annotations.
+The primary observational equality type is the poly-kinded infix operator
+'(:~=:)' (also aliased as 'ObsEq'), which infers the carrier type @a@
+automatically:
+
+@
+notNotId :: (not . not) :~=: id
+notNotId = funext go
+  where
+    go :: foreach (b :: Bool) -> (not . not) b :~=: id b
+    go True  = MkObsEq ()
+    go False = MkObsEq ()
+
+transportProp :: Prop (not . not) -> Prop id
+transportProp = substObs notNotId
+@
+
+Under the hood, the open type family 'ObsEqRep' computes the observational
+equality witness type by structural induction on the carrier type @a@. The
+zero-cost wrapper @newtype (x :: a) :~=: (y :: a) = 'MkObsEq' ('ObsEqRep' a x y)@
+restores type-constructor injectivity so 'funext', 'happly', 'obsRefl',
+'obsSym', 'obsTrans', 'Coe', 'coe', 'substObs', and 'obsUip' infer all kind
+and type arguments automatically.
 
 Companion plugin "Dependent.Plugin.OTT" installs:
 
 * A GHC @typeEvalPlugin@ hook that evaluates stuck 'ObsEqRep' applications on
   arbitrary user-defined algebraic datatypes and @ObsEqRep Type@, and evaluates
-  type-level 'Coe' applications (regularity @Coe a a p x ==> x@ and structural
+  type-level 'Coe' applications (regularity @Coe p x ==> x@ and structural
   coercion on pairs, @Maybe@, and lists).
 * A GHC @tcPlugin@ hook that discharges observational transport ('substObs',
-  'castObs', bare @[W] p x ~# p y@), term-level coercion ('coe'), and proof
-  irrelevance / UIP ('obsUip').
+  'substObsSym', 'castObs', bare @[W] p x ~# p y@), term-level coercion
+  ('coe'), and proof irrelevance / UIP ('obsUip').
 
 = POPL 2006 moral contract
 
@@ -43,24 +62,28 @@ Haskell allows non-termination and strictness observation (@seq undefined ()@
 versus @seq (\\x -> undefined) ()@). Following Danielsson, Hughes, Jansson,
 and Gibbons (/Fast and Loose Reasoning is Morally Correct/, POPL 2006):
 
-* Function observational equality @'ObsEq' (a %U -> b) f g@ asserts pointwise
-  agreement on total, finite inputs (@foreach (x :: a) -> 'ObsEq' b (f x) (g x)@)
-  and abstracts over @seq@ observation of @undefined@ versus @\\x -> undefined@.
+* Function observational equality @(f :: a %U -> b) :~=: g@ asserts pointwise
+  agreement on total, finite inputs (@foreach (x :: a) -> f x :~=: g x@) and
+  abstracts over @seq@ observation of @undefined@ versus @\\x -> undefined@.
 * Automatic reductions and coercions emitted by "Dependent.Plugin.OTT" use
   named @UnivCo (PluginProv "dependent-ott-...")@ assertions validated by
   GHC's linter (@validateTypeEvalPluginRewrite@) and gated by GHC totality
   metadata ('GHC.Types.Totality.VerdictTotal') via @tec_lookup_totality@ and
   @totalityInfo@.
-* Functions recorded as @VerdictNotTotal@ are always rejected. Under
-  @-fplugin-opt=Dependent.Plugin.OTT:strict-total@, every imported function
-  symbol appearing in reduced or transported terms must carry @VerdictTotal@.
+* Functions recorded as @VerdictNotTotal@ are always rejected. Under default
+  @moral@ mode, @Prelude@ functions such as @not@, @(.)@, and @id@ work
+  directly. Under @-fplugin-opt=Dependent.Plugin.OTT:strict-total@, every
+  imported function symbol appearing in reduced or transported terms must carry
+  @VerdictTotal@.
 * Pure library combinators ('funext', 'happly', 'HasObsEq', 'ObsIso') use zero
   @unsafeCoerce@ and remain sound without the plugin.
 -}
 module Dependent.OTT (
-    -- * Observational equality type family and injective wrapper
+    -- * Observational equality operator, aliases, and representation family
+    type (:~=:) (..),
+    ObsEq,
+    ObsEqOf,
     ObsEqRep,
-    ObsEq (..),
     Nat (..),
     Void,
     absurd,
@@ -86,7 +109,7 @@ module Dependent.OTT (
     obsIsoRefl,
     obsIsoSym,
 
-    -- * Certified total combinators for observational proofs
+    -- * Certified total combinators (for @strict-total@ proofs)
     id (..),
     (.) (..),
     not (..),
@@ -102,12 +125,13 @@ module Dependent.OTT (
     coe,
     ObsTransport (..),
     substObs,
+    substObsSym,
     castObs,
     ObsUip (..),
     obsUip,
 ) where
 
-import Data.Kind (Type)
+import Data.Kind (Constraint, Type)
 import Data.Type.Equality ((:~:) (Refl), type (~))
 import Data.Void (Void, absurd)
 import Dependent.OTT.Primitives (
@@ -123,12 +147,18 @@ import GHC.Exts (withDict)
 import GHC.Matchability (U)
 import Prelude (Bool (..), Either (..), Eq, Maybe (..), Ord, Ordering (..), Show)
 
-{- Note [Injective ObsEq wrapper over open ObsEqRep]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Injective (:~=:) wrapper over open ObsEqRep]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 An open type family @ObsEqRep a x y@ is not injective: both
 @ObsEqRep Bool 'True 'True@ and @ObsEqRep Bool 'False 'False@ reduce to @()@.
-Wrapping it in a zero-cost @newtype ObsEq a x y = MkObsEq (ObsEqRep a x y)@
-restores injectivity in @a@, @x@, and @y@ while keeping zero runtime overhead.
+Wrapping it in a zero-cost poly-kinded newtype
+
+  type (:~=:) :: forall {a :: Type}. a -> a -> Type
+  newtype (x :: a) :~=: (y :: a) = MkObsEq { unObsEq :: ObsEqRep a x y }
+
+restores injectivity in @a@, @x@, and @y@ while inferring the carrier type @a@
+automatically so users write @(not . not) :~=: id@ without repeating
+@Bool %U -> Bool@.
 
 Built-in base-type and function equations live as ordinary @type instance@
 declarations on 'ObsEqRep' so they reduce even inside retained @foreach@
@@ -139,12 +169,26 @@ reduced by "Dependent.Plugin.OTT"'s @typeEvalPlugin@ hook whenever no native
 -}
 
 -- | Open type family computing the structural observational equality witness type.
-type family ObsEqRep (a :: Type) (x :: a) (y :: a) :: Type
+type ObsEqRep :: forall (a :: Type) -> a -> a -> Type
+type family ObsEqRep a x y
 
--- | Zero-cost injective wrapper around 'ObsEqRep'.
-newtype ObsEq (a :: Type) (x :: a) (y :: a) = MkObsEq
+infix 4 :~=:
+
+{- | Poly-kinded infix observational equality operator with inferred carrier
+type @a@. Zero-cost injective wrapper around 'ObsEqRep'.
+-}
+type (:~=:) :: forall {a :: Type}. a -> a -> Type
+newtype (x :: a) :~=: (y :: a) = MkObsEq
     { unObsEq :: ObsEqRep a x y
     }
+
+-- | Prefix/backtick alias for '(:~=:)' with inferred carrier type @a@.
+type ObsEq :: forall {a :: Type}. a -> a -> Type
+type ObsEq = (:~=:)
+
+-- | Explicit-carrier alias for '(:~=:)' when supplying @a@ visibly is desired.
+type ObsEqOf :: forall (a :: Type) -> a -> a -> Type
+type ObsEqOf a x y = (x :: a) :~=: (y :: a)
 
 -- | Peano natural numbers with built-in structural 'ObsEqRep' instances.
 data Nat = Zero | Succ Nat
@@ -174,29 +218,29 @@ type instance ObsEqRep Ordering 'GT 'LT = Void
 type instance ObsEqRep Ordering 'GT 'EQ = Void
 
 type instance ObsEqRep Nat 'Zero 'Zero = ()
-type instance ObsEqRep Nat ('Succ m) ('Succ n) = ObsEq Nat m n
+type instance ObsEqRep Nat ('Succ m) ('Succ n) = m :~=: n
 type instance ObsEqRep Nat 'Zero ('Succ _) = Void
 type instance ObsEqRep Nat ('Succ _) 'Zero = Void
 
-type instance ObsEqRep (a, b) '(x1, y1) '(x2, y2) = (ObsEq a x1 x2, ObsEq b y1 y2)
+type instance ObsEqRep (a, b) '(x1, y1) '(x2, y2) = (x1 :~=: x2, y1 :~=: y2)
 
 type instance ObsEqRep [a] '[] '[] = ()
-type instance ObsEqRep [a] (x ': xs) (y ': ys) = (ObsEq a x y, ObsEq [a] xs ys)
+type instance ObsEqRep [a] (x ': xs) (y ': ys) = (x :~=: y, xs :~=: ys)
 type instance ObsEqRep [a] '[] (_ ': _) = Void
 type instance ObsEqRep [a] (_ ': _) '[] = Void
 
 type instance ObsEqRep (Maybe a) 'Nothing 'Nothing = ()
-type instance ObsEqRep (Maybe a) ('Just x) ('Just y) = ObsEq a x y
+type instance ObsEqRep (Maybe a) ('Just x) ('Just y) = x :~=: y
 type instance ObsEqRep (Maybe a) 'Nothing ('Just _) = Void
 type instance ObsEqRep (Maybe a) ('Just _) 'Nothing = Void
 
-type instance ObsEqRep (Either a b) ('Left x) ('Left y) = ObsEq a x y
-type instance ObsEqRep (Either a b) ('Right x) ('Right y) = ObsEq b x y
+type instance ObsEqRep (Either a b) ('Left x) ('Left y) = x :~=: y
+type instance ObsEqRep (Either a b) ('Right x) ('Right y) = x :~=: y
 type instance ObsEqRep (Either a b) ('Left _) ('Right _) = Void
 type instance ObsEqRep (Either a b) ('Right _) ('Left _) = Void
 
 -- | Function equality is pointwise observational equality on all inputs.
-type instance ObsEqRep (a %U -> b) f g = foreach (x :: a) -> ObsEq b (f x) (g x)
+type instance ObsEqRep (a %U -> b) f g = foreach (x :: a) -> (f x :~=: g x)
 
 -- ---------------------------------------------------------------------------
 -- Function extensionality
@@ -206,17 +250,17 @@ type instance ObsEqRep (a %U -> b) f g = foreach (x :: a) -> ObsEq b (f x) (g x)
 observational equality definitionally, with zero runtime cost.
 -}
 funext ::
-    forall (a :: Type) (b :: Type) (f :: a %U -> b) (g :: a %U -> b).
-    (foreach (x :: a) -> ObsEq b (f x) (g x)) ->
-    ObsEq (a %U -> b) f g
+    forall {a :: Type} {b :: Type} {f :: a %U -> b} {g :: a %U -> b}.
+    (foreach (x :: a) -> f x :~=: g x) ->
+    f :~=: g
 funext h = MkObsEq h
 
 -- | Inverse of 'funext': apply an observational function equality to an input.
 happly ::
-    forall (a :: Type) (b :: Type) (f :: a %U -> b) (g :: a %U -> b).
-    ObsEq (a %U -> b) f g ->
+    forall {a :: Type} {b :: Type} {f :: a %U -> b} {g :: a %U -> b}.
+    (f :~=: g) ->
     foreach (x :: a) ->
-    ObsEq b (f x) (g x)
+    f x :~=: g x
 happly (MkObsEq h) = h
 
 -- ---------------------------------------------------------------------------
@@ -224,28 +268,33 @@ happly (MkObsEq h) = h
 -- ---------------------------------------------------------------------------
 
 {- | Type-level OTT coercion from type @a@ to type @b@ along a proof
-@p :: 'ObsEq' Type a b@.
+@p :: a :~=: b@, with @a@ and @b@ inferred from @p@.
 
 "Dependent.Plugin.OTT" evaluates 'Coe' through GHC's @typeEvalPlugin@ hook:
 
-* Regularity: @Coe a a p x ==> x@ for any open type @a@ and proof @p@.
-* Pairs: @Coe (a1, b1) (a2, b2) p '(x, y) ==> '(Coe a1 a2 (CoeFst ... p) x, Coe b1 b2 (CoeSnd ... p) y)@.
+* Regularity: @Coe p x ==> x@ for any open type @a@ and proof @p :: a :~=: a@.
+* Pairs: @Coe p '(x, y) ==> '(Coe (CoeFst p) x, Coe (CoeSnd p) y)@.
 * Containers: structural reduction on @Maybe@ (@'Nothing@, @'Just x@) and lists
   (@'[]@, @x ': xs@).
 -}
-type family Coe (a :: Type) (b :: Type) (p :: ObsEq Type a b) (x :: a) :: b
+type Coe :: forall {a :: Type} {b :: Type}. (a :~=: b) -> a -> b
+type family Coe p x
 
 -- | Project the first-component type equality from a pair type equality.
-type family CoeFst (a1 :: Type) (b1 :: Type) (a2 :: Type) (b2 :: Type) (p :: ObsEq Type (a1, b1) (a2, b2)) :: ObsEq Type a1 a2
+type CoeFst :: forall {a1 :: Type} {b1 :: Type} {a2 :: Type} {b2 :: Type}. ((a1, b1) :~=: (a2, b2)) -> (a1 :~=: a2)
+type family CoeFst p
 
 -- | Project the second-component type equality from a pair type equality.
-type family CoeSnd (a1 :: Type) (b1 :: Type) (a2 :: Type) (b2 :: Type) (p :: ObsEq Type (a1, b1) (a2, b2)) :: ObsEq Type b1 b2
+type CoeSnd :: forall {a1 :: Type} {b1 :: Type} {a2 :: Type} {b2 :: Type}. ((a1, b1) :~=: (a2, b2)) -> (b1 :~=: b2)
+type family CoeSnd p
 
 -- | Project the element type equality from a 'Maybe' type equality.
-type family CoeMaybeElem (a :: Type) (b :: Type) (p :: ObsEq Type (Maybe a) (Maybe b)) :: ObsEq Type a b
+type CoeMaybeElem :: forall {a :: Type} {b :: Type}. (Maybe a :~=: Maybe b) -> (a :~=: b)
+type family CoeMaybeElem p
 
 -- | Project the element type equality from a list type equality.
-type family CoeListElem (a :: Type) (b :: Type) (p :: ObsEq Type [a] [b]) :: ObsEq Type a b
+type CoeListElem :: forall {a :: Type} {b :: Type}. ([a] :~=: [b]) -> (a :~=: b)
+type family CoeListElem p
 
 -- ---------------------------------------------------------------------------
 -- Equivalence relation: refl, sym, trans
@@ -254,13 +303,13 @@ type family CoeListElem (a :: Type) (b :: Type) (p :: ObsEq Type [a] [b]) :: Obs
 -- | Types whose observational equality forms a constructive equivalence relation.
 class HasObsEq (a :: Type) where
     -- | Reflexivity of observational equality.
-    obsRefl :: foreach (x :: a) -> ObsEq a x x
+    obsRefl :: foreach (x :: a) -> x :~=: x
 
     -- | Symmetry of observational equality.
-    obsSym :: foreach (x :: a) (y :: a) -> ObsEq a x y -> ObsEq a y x
+    obsSym :: foreach (x :: a) (y :: a) -> (x :~=: y) -> (y :~=: x)
 
     -- | Transitivity of observational equality.
-    obsTrans :: foreach (x :: a) (y :: a) (z :: a) -> ObsEq a x y -> ObsEq a y z -> ObsEq a x z
+    obsTrans :: foreach (x :: a) (y :: a) (z :: a) -> (x :~=: y) -> (y :~=: z) -> (x :~=: z)
 
 instance HasObsEq () where
     obsRefl () = MkObsEq ()
@@ -396,19 +445,18 @@ instance (HasObsEq b) => HasObsEq (a %U -> b) where
     obsTrans f g h p q = funext (\x -> obsTrans (f x) (g x) (h x) (happly p x) (happly q x))
 
 -- | Convert a propositional equality witness to an observational equality witness.
-obsFromEq :: forall a. (HasObsEq a) => foreach (x :: a) (y :: a) -> x :~: y -> ObsEq a x y
+obsFromEq :: forall {a :: Type}. (HasObsEq a) => foreach (x :: a) (y :: a) -> (x :~: y) -> (x :~=: y)
 obsFromEq x _ Refl = obsRefl x
 
-{- | Coherence of reflexive coercion: when @Coe a a p x@ reduces to @x@ via
-"Dependent.Plugin.OTT"'s @typeEvalPlugin@, @cohRefl@ witnesses
-@ObsEq a (Coe a a p x) x@.
+{- | Coherence of reflexive coercion: when @Coe p x@ reduces to @x@ via
+"Dependent.Plugin.OTT"'s @typeEvalPlugin@, @cohRefl@ witnesses @Coe p x :~=: x@.
 -}
 cohRefl ::
-    forall (a :: Type) (p :: ObsEq Type a a).
+    forall {a :: Type} {p :: a :~=: a}.
     (HasObsEq a) =>
     foreach (x :: a) ->
-    (Coe a a p x ~ x) =>
-    ObsEq a (Coe a a p x) x
+    (Coe p x ~ x) =>
+    Coe p x :~=: x
 cohRefl x = obsRefl x
 
 -- ---------------------------------------------------------------------------
@@ -416,14 +464,14 @@ cohRefl x = obsRefl x
 -- ---------------------------------------------------------------------------
 
 {- | Observational isomorphism between @a@ and @b@. The round-trip laws are
-function-level 'ObsEq' proofs @(f . g) == id@ and @(g . f) == id@.
+function-level observational equalities @(f . g) :~=: id@ and @(g . f) :~=: id@.
 -}
 data ObsIso a b where
     MkObsIso ::
         foreach (f :: a -> b) ->
         foreach (g :: b -> a) ->
-        ObsEq (b %U -> b) (f . g) id ->
-        ObsEq (a %U -> a) (g . f) id ->
+        ((f . g) :~=: id) ->
+        ((g . f) :~=: id) ->
         ObsIso a b
 
 -- | Identity observational isomorphism on any 'HasObsEq' type.
@@ -438,71 +486,92 @@ obsIsoSym (MkObsIso f g fg gf) = MkObsIso g f gf fg
 -- Plugin-discharged coercion, transport, and UIP
 -- ---------------------------------------------------------------------------
 
-{- | Constraint wrapper carrying a verified 'ObsEq' proof into the GHC
+{- | Constraint wrapper carrying a verified '(:~=:)' proof into the GHC
 constraint solver context. Introduce this constraint with 'withObsEq'.
 -}
-class ObsEqGiven (a :: Type) (x :: a) (y :: a) where
-    obsEqWitness :: ObsEq a x y
+type ObsEqGiven :: forall {a :: Type}. a -> a -> Constraint
+class ObsEqGiven x y where
+    obsEqWitness :: x :~=: y
 
-{- | Bring a constructed 'ObsEq' proof into scope as a Given 'ObsEqGiven'
-constraint so "Dependent.Plugin.OTT" can discharge 'coe', 'substObs',
-'castObs', and bare @[W] p x ~# p y@ transport obligations within the
-continuation.
+{- | Bring a constructed '(:~=:)' proof into scope as a Given 'ObsEqGiven'
+constraint so "Dependent.Plugin.OTT" can discharge bare @[W] p x ~# p y@
+transport obligations, 'castObs', and 'ObsCoe' within the continuation.
 -}
 withObsEq ::
-    forall (a :: Type) (x :: a) (y :: a) (r :: Type).
-    ObsEq a x y ->
-    ((ObsEqGiven a x y) => r) ->
+    forall {a :: Type} {x :: a} {y :: a} {r :: Type}.
+    (x :~=: y) ->
+    ((ObsEqGiven x y) => r) ->
     r
-withObsEq = withDict @(ObsEqGiven a x y)
+withObsEq = withDict @(ObsEqGiven x y)
 
 {- | Term-level OTT coercion constraint discharged by "Dependent.Plugin.OTT"
-when @a ~ b@ or a totality-verified Given @ObsEqGiven Type a b@ is in scope.
+when @a ~ b@ or a totality-verified Given @ObsEqGiven a b@ is in scope.
 -}
-class ObsCoe (a :: Type) (b :: Type) where
+type ObsCoe :: Type -> Type -> Constraint
+class ObsCoe a b where
     obsCoeProof :: a :~: b
 
--- | Coerce a value from @a@ to @b@ along an observational type equality.
-coe :: forall (a :: Type) (b :: Type). (ObsCoe a b) => ObsEq Type a b -> a -> b
-coe _ x = case obsCoeProof @a @b of Refl -> x
+{- | Coerce a value from @a@ to @b@ directly along an observational type
+equality @a :~=: b@, with no manual type applications or 'withObsEq' wrapper.
+-}
+coe ::
+    forall {a :: Type} {b :: Type}.
+    ((ObsEqGiven a b) => ObsCoe a b) =>
+    (a :~=: b) ->
+    a ->
+    b
+coe eq x = withObsEq eq (case obsCoeProof @a @b of Refl -> x)
 
 {- | Transport obligation discharged by "Dependent.Plugin.OTT" when a Given
 'ObsEqGiven' witness for @x@ and @y@ is in scope and passes the POPL 2006
 totality gate.
 -}
-class ObsTransport (a :: Type) (p :: a -> Type) (x :: a) (y :: a) where
+type ObsTransport :: forall {a :: Type}. (a -> Type) -> a -> a -> Constraint
+class ObsTransport p x y where
     obsTransportCo :: p x :~: p y
 
-{- | Transport a value of type @p x@ to @p y@ using a Given 'ObsEqGiven'
-witness checked by "Dependent.Plugin.OTT".
+{- | Transport a value of type @p x@ to @p y@ directly along an observational
+equality @x :~=: y@, with no manual type applications or 'withObsEq' wrapper.
 -}
 substObs ::
-    forall (a :: Type) (p :: a -> Type) (x :: a) (y :: a).
-    (ObsEqGiven a x y, ObsTransport a p x y) =>
+    forall {a :: Type} {p :: a -> Type} {x :: a} {y :: a}.
+    ((ObsEqGiven x y) => ObsTransport p x y) =>
+    (x :~=: y) ->
     p x ->
     p y
-substObs px = case obsTransportCo @a @p @x @y of Refl -> px
+substObs eq px = withObsEq eq (case obsTransportCo @p @x @y of Refl -> px)
+
+{- | Symmetric transport from @p y@ to @p x@ directly along @x :~=: y@. -}
+substObsSym ::
+    forall {a :: Type} {p :: a -> Type} {x :: a} {y :: a}.
+    ((ObsEqGiven x y) => ObsTransport p y x) =>
+    (x :~=: y) ->
+    p y ->
+    p x
+substObsSym eq py = withObsEq eq (case obsTransportCo @p @y @x of Refl -> py)
 
 {- | Transport a value along a bare nominal equality @p x ~ p y@ discharged by
-"Dependent.Plugin.OTT" from an in-scope 'ObsEqGiven' witness.
+"Dependent.Plugin.OTT" from an in-scope 'ObsEqGiven' witness (for example
+inside 'withObsEq').
 -}
 castObs ::
-    forall (a :: Type) (p :: a -> Type) (x :: a) (y :: a).
+    forall {a :: Type} {p :: a -> Type} {x :: a} {y :: a}.
     (p x ~ p y) =>
     p x ->
     p y
 castObs px = px
 
 {- | Uniqueness of identity proofs (proof irrelevance) obligation for two
-'ObsEq' witnesses of the same type, discharged by "Dependent.Plugin.OTT"
+'(:~=:)' witnesses of the same type, discharged by "Dependent.Plugin.OTT"
 subject to the POPL 2006 totality gate.
 -}
-class ObsUip (a :: Type) (x :: a) (y :: a) (p :: ObsEq a x y) (q :: ObsEq a x y) where
+type ObsUip :: forall {a :: Type} {x :: a} {y :: a}. (x :~=: y) -> (x :~=: y) -> Constraint
+class ObsUip p q where
     obsUipCo :: p :~: q
 
--- | Obtain a propositional equality between any two total proofs of @ObsEq a x y@.
+-- | Obtain a propositional equality between any two total proofs of @x :~=: y@.
 obsUip ::
-    forall (a :: Type) (x :: a) (y :: a) (p :: ObsEq a x y) (q :: ObsEq a x y).
-    (ObsUip a x y p q) =>
+    forall {a :: Type} {x :: a} {y :: a} {p :: x :~=: y} {q :: x :~=: y}.
+    (ObsUip p q) =>
     p :~: q
-obsUip = obsUipCo @a @x @y @p @q
+obsUip = obsUipCo @p @q

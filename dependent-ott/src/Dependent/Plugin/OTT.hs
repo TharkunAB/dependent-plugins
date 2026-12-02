@@ -243,7 +243,7 @@ evalObsEqRep opts ctx ottMod lhs [tyArg0, xArg0, yArg0] = do
             pure TypeEvalNoRewrite
         Right () -> do
             let hscEnv = tec_hsc_env ctx
-            mbObsEqTc <- lookupTyConInMod hscEnv ottMod "ObsEq"
+            mbObsEqTc <- lookupTyConInMod hscEnv ottMod ":~=:"
             mbVoidTc <- lookupVoidTc hscEnv
             case (mbObsEqTc, mbVoidTc) of
                 (Just obsEqTc, Just voidTc) ->
@@ -487,7 +487,7 @@ initOtt rawOpts = do
     mbEnv <- case found of
         Finder.Found _ ottMod -> do
             let eqMod = mkModule (stringToUnit "ghc-internal") (mkModuleName "GHC.Internal.Data.Type.Equality")
-            obsEqTc <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsEq")) >>= tcLookupTyCon
+            obsEqTc <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc ":~=:")) >>= tcLookupTyCon
             givenCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsEqGiven")) >>= tcLookupClass
             coeCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsCoe")) >>= tcLookupClass
             transCls <- unsafeTcPluginTcM (lookupOrig ottMod (mkTcOcc "ObsTransport")) >>= tcLookupClass

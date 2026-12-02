@@ -1,9 +1,8 @@
-{-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE ExplicitNamespaces #-}
 {-# LANGUAGE ListTuplePuns #-}
-{-# LANGUAGE Modifiers #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -fdefer-type-errors -Wno-deferred-type-errors #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.OTT -fplugin-opt=Dependent.Plugin.OTT:strict-total #-}
 
@@ -22,51 +21,57 @@ module DeferredNegatives (
     badStrictTotalUnchecked,
 ) where
 
-import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
-import GHC.Matchability (U)
 import Prelude (Bool (..), Ordering)
 
 import Defs (Color (..), Prop)
-import Dependent.OTT (Coe, ObsEq (..), funext, id (..), not (..), substObs, withObsEq, (.) (..))
+import Dependent.OTT (
+    Coe,
+    ObsTransport (..),
+    funext,
+    id (..),
+    not (..),
+    substObs,
+    (.) (..),
+    type (:~=:) (..),
+ )
 import UncheckedDefs (uncheckedNot (..))
 
--- | False ground equality: @ObsEq Bool 'True 'False@ reduces to @Void@.
-badBoolEq :: ObsEq Bool 'True 'False
+-- | False ground equality: @'True :~=: 'False@ reduces to @Void@.
+badBoolEq :: 'True :~=: 'False
 badBoolEq = MkObsEq ()
 
 -- | False function equality: @not@ is not observationally equal to @id@.
-badNotEqId :: ObsEq (Bool %U -> Bool) not id
+badNotEqId :: not :~=: id
 badNotEqId = funext go
   where
-    go :: foreach (b :: Bool) -> ObsEq Bool (not b) (id b)
+    go :: foreach (b :: Bool) -> not b :~=: id b
     go True = MkObsEq ()
     go False = MkObsEq ()
 
 -- | Distinct user ADT constructors reduce to @Void@ via @typeEvalPlugin@.
-badColorNeq :: ObsEq Color 'R 'G
+badColorNeq :: 'R :~=: 'G
 badColorNeq = MkObsEq ()
 
 -- | Distinct generative types reduce to @Void@ via @typeEvalPlugin@.
-badTypeNeq :: ObsEq Type Bool Ordering
+badTypeNeq :: Bool :~=: Ordering
 badTypeNeq = MkObsEq ()
 
--- | Wrong 'Coe' target: @Coe Bool Bool p 'True@ reduces to @'True@, not @'False@.
-badCoeTarget :: forall (p :: ObsEq Type Bool Bool). Coe Bool Bool p 'True :~: 'False
+-- | Wrong 'Coe' target: @Coe p 'True@ reduces to @'True@, not @'False@.
+badCoeTarget :: forall (p :: Bool :~=: Bool). Coe p 'True :~: 'False
 badCoeTarget = Refl
 
--- | Transport without an in-scope 'ObsEqGiven' witness must be rejected.
+-- | Direct 'ObsTransport' without an in-scope 'ObsEqGiven' witness must be rejected.
 badTransportWithoutGiven :: Prop (not . not) -> Prop id
-badTransportWithoutGiven = substObs @(Bool %U -> Bool) @Prop @(not . not) @id
+badTransportWithoutGiven px = case obsTransportCo @Prop @(not . not) @id of Refl -> px
 
 -- | Under @strict-total@, transport across an unchecked function must be rejected.
 badStrictTotalUnchecked :: Prop (uncheckedNot . uncheckedNot) -> Prop id
-badStrictTotalUnchecked px =
-    withObsEq pf (substObs @(Bool %U -> Bool) @Prop @(uncheckedNot . uncheckedNot) @id px)
+badStrictTotalUnchecked = substObs pf
   where
-    pf :: ObsEq (Bool %U -> Bool) (uncheckedNot . uncheckedNot) id
+    pf :: (uncheckedNot . uncheckedNot) :~=: id
     pf = funext go
 
-    go :: foreach (b :: Bool) -> ObsEq Bool ((uncheckedNot . uncheckedNot) b) (id b)
+    go :: foreach (b :: Bool) -> (uncheckedNot . uncheckedNot) b :~=: id b
     go True = MkObsEq ()
     go False = MkObsEq ()

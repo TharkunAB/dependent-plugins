@@ -1,0 +1,82 @@
+cabal-version: 3.4
+name: dependent-xtt
+version: 0.1.0.0
+synopsis: Exact Type Theory (XTT) path library and GHC plugin for Dependent Haskell
+description:
+  @dependent-xtt@ provides an Exact Type Theory (XTT) path library
+  ('Dependent.XTT') and companion GHC plugin ('Dependent.Plugin.XTT') for
+  Dependent Haskell (@-XDependentTypes@), following Sterling, Angiuli, and
+  Gratzer (2022).
+  .
+  'Dependent.XTT' defines the exact cubical interval @I@ (@I0@, @I1@),
+  first-class type lines ('EvalLine', 'ConstL', 'PairL', 'MaybeL', 'ListL',
+  'FunL', 'EndpointsL'), homogeneous paths ('Path') with definitional
+  function extensionality ('funExtPath'), dependent paths ('PathP'), and
+  interval boundary / line coercion families ('PathAt', 'PathPAt', 'CoeI').
+  .
+  'Dependent.Plugin.XTT' installs both a @typeEvalPlugin@ and a @tcPlugin@:
+  .
+  * @typeEvalPlugin@: evaluates 'PathAt' and 'PathPAt' boundary rules
+    (@'I0@, @'I1@, constant @'ReflPath@, product paths) and 'CoeI' regularity
+    (@CoeI l r r x ==> x@) plus structural coercion on @ConstL@, @PairL@,
+    @MaybeL@, and @ListL@.
+  * @tcPluginSolve@: discharges boundary-sensitive exactness / UIP
+    ('pathUip', 'pathPUip', and bare @[W] p ~# q@ on same-endpoint paths),
+    path transport ('substPath', 'castPath', and bare @[W] p x ~# p y@), and
+    term-level line coercion ('XttCoe'), gated by GHC's totality metadata
+    ('VerdictTotal') under the POPL 2006 fast-and-loose moral contract
+    (Danielsson, Hughes, Jansson, and Gibbons).
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Dependent Types, Compiler Plugins
+build-type: Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-xtt
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules:
+    Dependent.Plugin.XTT
+    Dependent.XTT
+
+  other-modules:
+    Dependent.XTT.Primitives
+
+  build-depends:
+    base >=4.20 && <5,
+    containers >=0.6 && <0.9,
+    ghc >=10.1 && <10.3,
+
+test-suite dependent-xtt-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  ghc-options: -dynamic-too
+  other-modules:
+    Client
+    DeferredNegatives
+    Defs
+    UncheckedDefs
+
+  build-depends:
+    base,
+    dependent-xtt,
+    ghc-experimental,

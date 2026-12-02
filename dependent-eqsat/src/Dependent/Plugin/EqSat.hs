@@ -37,13 +37,13 @@ module Dependent.Plugin.EqSat (
 ) where
 
 import Control.Monad (foldM, guard, when)
-import Data.Char (isSpace)
+import Data.Char (isAlpha, isSpace)
 import Data.Either (rights)
 import Data.Hashable (Hashable)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (intercalate, isPrefixOf, nub, nubBy)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import Data.Set qualified as Set
 import Data.Word (Word64)
 import GHC.Generics (Generic)
@@ -103,22 +103,43 @@ import GHC.Core.TyCo.FVs (tyCoVarsOfTypeList)
 import GHC.Core.TyCo.Rep (TyLit (..), Type (..), UnivCoProvenance (..))
 import GHC.Data.List.Infinite qualified as Inf
 import GHC.Data.Pair (Pair (..))
+import GHC.Data.StringBuffer (stringToStringBuffer)
+import GHC.Driver.Config.Parser (initParserOpts)
+import GHC.Hs (GhcPs, LHsExpr)
+import GHC.Hs.DocString (mkGeneratedHsDocStringGhc)
 import GHC.Iface.Env (lookupOrig)
+import GHC.Parser (parseExpression)
+import GHC.Parser.Lexer (ParseResult (..), initParserState, unP)
+import GHC.Parser.PostProcess (ECP (unECP), runPV)
 import GHC.Plugins hiding (TcPlugin, (<>))
 import GHC.Tc.Plugin (findImportedModule, tcPluginIO)
 import GHC.Tc.Types (
+    TcGblEnv (tcg_mod),
     TcM,
     TcPlugin (..),
     TcPluginM,
     TcPluginSolveResult (..),
+    TcRef,
     unsafeTcPluginTcM,
  )
-import GHC.Tc.Types.Constraint (Ct, ctEvCoercion, ctEvidence, ctLoc, ctPred, insolubleCt)
-import GHC.Tc.Types.CtLoc (ctLocOrigin)
+import GHC.Tc.Types.BasicTypes (TcBinder (..))
+import GHC.Tc.Types.Constraint (
+    Ct,
+    Hole (..),
+    HoleSort (..),
+    Implication (..),
+    ctEvCoercion,
+    ctEvidence,
+    ctLoc,
+    ctPred,
+    insolubleCt,
+ )
+import GHC.Tc.Types.CtLoc (CtLoc, CtLocEnv (ctl_bndrs, ctl_rdr), ctLocEnv, ctLocOrigin)
+import GHC.Tc.Types.ErrCtxt (isSigMaybe)
 import GHC.Tc.Types.Evidence (EvBindsVar, EvTerm (EvExpr), evCoercion)
-import GHC.Tc.Types.Origin (CtOrigin (ExprHoleOrigin))
+import GHC.Tc.Types.Origin (CtOrigin (ExprHoleOrigin), SkolemInfoAnon (SigSkol))
 import GHC.Tc.Utils.Env (tcLookupClass, tcLookupDataCon, tcLookupIdMaybe, tcLookupTyCon)
-import GHC.Tc.Utils.Monad (getGlobalRdrEnv, newUnique)
+import GHC.Tc.Utils.Monad (getGblEnv, getGlobalRdrEnv, newTcRef, newUnique, readTcRef, updTcRef, writeTcRef)
 import GHC.Tc.Utils.TcType (isMetaTyVar, tcEqType)
 import GHC.Types.Unique (getKey)
 import GHC.Unit.Finder qualified as Finder
@@ -196,7 +217,7 @@ parseEqSatOpts raw = foldM step defaultEqSatOpts (concatMap splitCommas raw)
             Right st{eqMaxTyCons = n}
         | otherwise = Left ("Dependent.Plugin.EqSat: unrecognized option '" ++ opt ++ "'")
 
--- | GHC plugin entry point.
+-- | GHC plugin entry point (registers both 'tcPlugin' and 'holeFitPlugin').
 plugin :: Plugin
 plugin =
     defaultPlugin
@@ -209,6 +230,7 @@ plugin =
                     , tcPluginPostTc = \_ -> pure ()
                     , tcPluginShutdown = \_ -> pure ()
                     }
+        , holeFitPlugin = \rawOpts -> Just (mkEqSatHoleFitPlugin rawOpts)
         , pluginRecompile = flagRecompile
         }
 
@@ -502,18 +524,19 @@ reconstructType tbl = go
 -- Rule harvesting: Givens, Closed Type Family axioms, and EqSatLaw witnesses
 -- ---------------------------------------------------------------------------
 
--- | One binder on an @EqSatLaw@ proof term (type argument vs retained @foreach@ value argument).
+-- | One binder on a harvested equality law (type argument vs retained @foreach@ value argument).
 data LawBinder
     = LBType !TyVar
-    | LBTerm !Id
+    | LBTerm !DepFunTyFlag !Id
 
--- | Metadata for an in-scope @EqSatLaw@ witness so 'compileProofToCore' can invoke it directly.
+-- | Metadata for an in-scope equality law witness so Core or surface synthesis can invoke it directly.
 data LawMeta = LawMeta
     { lmName :: !String
     , lmId :: !Id
     , lmPropTy :: !Type
     , lmOuterBinders :: ![LawBinder]
     , lmInnerBinders :: ![LawBinder]
+    , lmIsWrapped :: !Bool
     }
 
 -- | Provenance of a harvested rewrite rule.
@@ -677,6 +700,7 @@ harvestScopedLaws lawTc tbl0 = do
                                 , lmPropTy = propTy
                                 , lmOuterBinders = outerBndrs
                                 , lmInnerBinders = innerBndrs
+                                , lmIsWrapped = True
                                 }
                      in case translatePattern patSet tbl lhs of
                             Nothing -> acc
@@ -688,14 +712,14 @@ harvestScopedLaws lawTc tbl0 = do
 
 lawBinderVar :: LawBinder -> Var
 lawBinderVar (LBType tv) = tv
-lawBinderVar (LBTerm v) = v
+lawBinderVar (LBTerm _ v) = v
 
 peelEqSatLaw :: TyCon -> Type -> Maybe ([LawBinder], Type, [LawBinder], Type, Type)
 peelEqSatLaw lawTc = goOuter []
   where
     goOuter acc ty0 = case coreFullView ty0 of
         ForAllTy _ b body -> goOuter (LBType (binderVar b) : acc) body
-        DepFunTy _ b body -> goOuter (LBTerm b : acc) body
+        DepFunTy vis b body -> goOuter (LBTerm vis b : acc) body
         TyConApp tc [propTy]
             | tc == lawTc -> do
                 (innerBndrs, lhs, rhs) <- peelLawProp [] propTy
@@ -705,7 +729,7 @@ peelEqSatLaw lawTc = goOuter []
 peelLawProp :: [LawBinder] -> Type -> Maybe ([LawBinder], Type, Type)
 peelLawProp acc ty0 = case coreFullView ty0 of
     ForAllTy _ b body -> peelLawProp (LBType (binderVar b) : acc) body
-    DepFunTy _ b body -> peelLawProp (LBTerm b : acc) body
+    DepFunTy vis b body -> peelLawProp (LBTerm vis b : acc) body
     TyConApp tc args
         | getOccString tc `elem` [":~:", ":~~:"]
         , rhs : lhs : _ <- reverse args ->
@@ -917,7 +941,7 @@ buildLawCall env tbl lm varSubst = do
             Nothing -> pure Nothing
             Just argTy -> case b of
                 LBType tv -> applyBinders (App e (Type argTy)) ((tv, argTy) : acc) bs
-                LBTerm _ -> do
+                LBTerm _ _ -> do
                     mbVal <- reifyTypeToCore argTy
                     case mbVal of
                         Nothing -> pure Nothing
@@ -1134,3 +1158,516 @@ emitTrace tbl cand mode pt =
                     ++ showSDocUnsafe (ppr lhs <+> text "~" <+> ppr rhs)
         hPutStrLn stderr header
         hPutStrLn stderr (prettyProof ruleSourceLabel showSym pt)
+
+-- ---------------------------------------------------------------------------
+-- HoleFitPlugin: synthesize standalone surface Haskell proofs from ProofTree
+-- ---------------------------------------------------------------------------
+
+{- Note [Surface proof synthesis in HoleFitPlugin]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When a module enables @-fplugin=Dependent.Plugin.EqSat@ and leaves a typed hole
+@_@ whose expected type is an equality @lhs :~: rhs@ or a dependent transport
+(@F lhs -> F rhs@, or @F rhs@ with a matching local @v :: F lhs@ in scope),
+'runEqSatHoleFit' runs the same two-stage equality saturation and proof
+extraction ('Data.CFTA.EGraph' + 'Data.CFTA.EGraph.Proof') against in-scope
+Givens, reachable closed type-family ('SourceTable') axioms, plain in-scope
+@foreach ... -> l :~: r@ lemmas, and @EqSatLaw@ bindings.
+
+Each 'SrcVerifiedLaw' leaf in the extracted 'ProofTree' is rendered into a
+surface Haskell application using lexical names verified against the hole's
+'LocalRdrEnv', then unpacked with @case (...) of { (Refl, ...) -> ... }@. Once
+inserted over @_@, the resulting expression uses only @Refl@ and the named
+lemmas: GHC's own solver discharges reflexivity, symmetry, transitivity,
+congruence, and 'SourceTable' reductions with zero 'UnivCo' and no remaining
+plugin dependency.
+-}
+
+data HoleState = HoleState
+    { hsCands :: ![HoleFitCandidate]
+    , hsPassIdx :: !Int
+    }
+
+data HoleGoal
+    = HoleGoalEq !Type !Type
+    | HoleGoalCastFun !Type !Type
+    | HoleGoalCastLocal !String !Type !Type
+
+mkEqSatHoleFitPlugin :: [CommandLineOption] -> HoleFitPluginR
+mkEqSatHoleFitPlugin rawOpts =
+    let opts = either (const defaultEqSatOpts) id (parseEqSatOpts rawOpts)
+     in HoleFitPluginR
+            { hfPluginInit = newTcRef (HoleState [] 0)
+            , hfPluginRun = \ref ->
+                HoleFitPlugin
+                    { candPlugin = \_ cands -> do
+                        updTcRef ref (\_ -> HoleState cands 0)
+                        pure cands
+                    , fitPlugin = runEqSatHoleFit opts ref
+                    }
+            , hfPluginStop = \_ -> pure ()
+            }
+
+runEqSatHoleFit :: EqSatOpts -> TcRef HoleState -> TypedHole -> [HoleFit] -> TcM [HoleFit]
+runEqSatHoleFit opts ref typedHole fits
+    | Just (Hole{hole_sort = ExprHole _, hole_loc = hLoc, hole_ty = rawHoleTy}) <- th_hole typedHole = do
+        st <- readTcRef ref
+        writeTcRef ref st{hsPassIdx = hsPassIdx st + 1}
+        dflags <- getDynFlags
+        let isValidPass = case refLevelHoleFits dflags of
+                Just n | n >= 0 -> hsPassIdx st >= 1
+                _ -> True
+        if not isValidPass
+            then pure fits
+            else do
+                let goalTy = coreFullView rawHoleTy
+                if hasCoercionHole goalTy || any isMetaTyVar (tyCoVarsOfTypeList goalTy)
+                    then pure fits
+                    else do
+                        let lclEnv = ctLocEnv hLoc
+                            lclRdr = ctl_rdr lclEnv
+                            localIds = collectHoleLocals lclEnv (hsCands st)
+                        case classifyHoleGoal localIds goalTy of
+                            Nothing -> pure fits
+                            Just hGoal -> do
+                                mbExpr <- synthesizeHoleProof opts typedHole hLoc lclRdr localIds hGoal
+                                case mbExpr of
+                                    Nothing -> pure fits
+                                    Just exprStr ->
+                                        -- Guard against GHC e45530b2f9's missing TcTvBndr case in
+                                        -- tcCheckExprHoleFit's binder_tys (fixed in Wave 12).
+                                        let hasTvBndr = any (\case { TcTvBndr{} -> True; _ -> False }) (ctl_bndrs lclEnv)
+                                         in if hasTvBndr
+                                                then do
+                                                    when (eqTrace opts) $
+                                                        liftIO $
+                                                            hPutStrLn stderr ("[EqSat-Hole] Synthesized RawHoleFit (TcTvBndr fallback): " ++ exprStr)
+                                                    pure (RawHoleFit (text exprStr) : fits)
+                                                else case parseHoleExprPs dflags exprStr of
+                                                    Nothing -> pure fits
+                                                    Just psExpr -> do
+                                                        mbFit <- tcCheckPsExprHoleFit typedHole psExpr
+                                                        case mbFit of
+                                                            Nothing -> pure fits
+                                                            Just ehf -> do
+                                                                when (eqTrace opts) $
+                                                                    liftIO $
+                                                                        hPutStrLn stderr ("[EqSat-Hole] Verified ExprHoleFit: " ++ showSDocUnsafe (ppr (ehfExpr ehf)))
+                                                                let ehf' = ehf{ehfDoc = Just [mkGeneratedHsDocStringGhc "synthesized by Dependent.Plugin.EqSat"]}
+                                                                pure (ExprHoleFit ehf' : fits)
+    | otherwise = pure fits
+
+parseHoleExprPs :: DynFlags -> String -> Maybe (LHsExpr GhcPs)
+parseHoleExprPs dflags str =
+    let opts = initParserOpts dflags
+        loc = mkRealSrcLoc (fsLit "<eqsat-hole-fit>") 1 1
+        buf = stringToStringBuffer str
+        pState = initParserState opts buf loc
+     in case unP (parseExpression >>= \ecp -> runPV (unECP ecp)) pState of
+            POk _ expr -> Just expr
+            PFailed _ -> Nothing
+
+collectHoleLocals :: CtLocEnv -> [HoleFitCandidate] -> [Id]
+collectHoleLocals lclEnv cands =
+    nubBy
+        (\a b -> idName a == idName b)
+        ( [i | IdHFCand i <- cands, not (isUnderscore (nameOccName (idName i)))]
+            ++ [b | TcIdBndr b _ <- ctl_bndrs lclEnv, not (isUnderscore (nameOccName (idName b)))]
+        )
+
+classifyHoleGoal :: [Id] -> Type -> Maybe HoleGoal
+classifyHoleGoal localIds goalTy =
+    case coreFullView goalTy of
+        TyConApp tc args
+            | getOccString tc `elem` [":~:", ":~~:"]
+            , rhs : lhs : _ <- reverse args
+            , typeKind lhs `tcEqType` typeKind rhs ->
+                Just (HoleGoalEq lhs rhs)
+        FunTy{ft_arg = argTy, ft_res = resTy}
+            | Just (lhs, rhs) <- diffSingleTyArg argTy resTy ->
+                Just (HoleGoalCastFun lhs rhs)
+        _ ->
+            case mapMaybe matchLocal localIds of
+                (vName, lhs, rhs) : _ -> Just (HoleGoalCastLocal vName lhs rhs)
+                [] -> Nothing
+  where
+    matchLocal v = do
+        (lhs, rhs) <- diffSingleTyArg (idType v) goalTy
+        pure (getOccString v, lhs, rhs)
+
+-- | Match two applications of the same 'TyCon' that differ in exactly one argument position.
+diffSingleTyArg :: Type -> Type -> Maybe (Type, Type)
+diffSingleTyArg ty1 ty2 = do
+    (tc1, args1) <- splitTyConApp_maybe (coreFullView ty1)
+    (tc2, args2) <- splitTyConApp_maybe (coreFullView ty2)
+    guard (tc1 == tc2 && length args1 == length args2)
+    case [(a, b) | (a, b) <- zip args1 args2, not (a `tcEqType` b)] of
+        [(lhs, rhs)]
+            | typeKind lhs `tcEqType` typeKind rhs -> Just (lhs, rhs)
+        _ -> Nothing
+
+holeGoalEndpoints :: HoleGoal -> (Type, Type)
+holeGoalEndpoints = \case
+    HoleGoalEq l r -> (l, r)
+    HoleGoalCastFun l r -> (l, r)
+    HoleGoalCastLocal _ l r -> (l, r)
+
+synthesizeHoleProof ::
+    EqSatOpts ->
+    TypedHole ->
+    CtLoc ->
+    LocalRdrEnv ->
+    [Id] ->
+    HoleGoal ->
+    TcM (Maybe String)
+synthesizeHoleProof opts typedHole hLoc lclRdr localIds hGoal = do
+    let (lhs, rhs) = holeGoalEndpoints hGoal
+    if hasHigherOrderBinder lhs || hasHigherOrderBinder rhs
+        then pure Nothing
+        else do
+            tcgEnv <- getGblEnv
+            rdrEnv <- getGlobalRdrEnv
+            let homeMod = tcg_mod tcgEnv
+                selfOccs = collectSelfOccs hLoc typedHole
+                (givenRules, givenTys, tbl1) = harvestImplicGivens emptySymTable (th_implics typedHole)
+            (lawRules, lawSeeds, tbl2) <- harvestHoleLaws homeMod selfOccs rdrEnv localIds tbl1
+            let (axiomRules, tbl3) = harvestAxioms (eqMaxTyCons opts) tbl2 (lhs : rhs : givenTys ++ lawSeeds)
+                allHarvested = givenRules ++ axiomRules ++ lawRules
+                fastRules = concatMap hrFastRules allHarvested
+                proofRulesList = concatMap hrProofRules allHarvested
+            case translateGround tbl3 lhs of
+                Nothing -> pure Nothing
+                Just (tL, tbl4) -> case translateGround tbl4 rhs of
+                    Nothing -> pure Nothing
+                    Just (tR, tbl5) -> do
+                        let (cL, g1) = addTermWith viewSorted tL (emptyEGraph :: EGraph SortSym EqSym)
+                            (cR, g2) = addTermWith viewSorted tR g1
+                            (_, rep) = saturateUntilEqual (eqLimits opts) fastRules cL cR g2
+                        if reportStop rep /= Equal
+                            then pure Nothing
+                            else do
+                                let (nL, pg1) =
+                                        addProofTermWith
+                                            viewSorted
+                                            tL
+                                            (emptyProofEGraph :: ProofEGraph RuleSource SortSym EqSym)
+                                    (nR, pg2) = addProofTermWith viewSorted tR pg1
+                                    (pg3, rep2) = saturateUntilEqualWithProof (eqLimits opts) proofRulesList nL nR pg2
+                                case (reportStop rep2, explain pg3 nL nR) of
+                                    (Equal, Just pt) -> renderHoleProof lclRdr localIds tbl5 hGoal pt
+                                    _ -> pure Nothing
+
+collectSelfOccs :: CtLoc -> TypedHole -> OccSet
+collectSelfOccs hLoc typedHole =
+    mkOccSet (sigOccs ++ enclOcc)
+  where
+    lclEnv = ctLocEnv hLoc
+    bndrOcc = \case
+        TcIdBndr b tl -> Just (nameOccName (idName b), tl)
+        TcIdBndr_ExpType nm _ tl -> Just (nameOccName nm, tl)
+        TcTvBndr _ _ -> Nothing
+    allIdBndrs = mapMaybe bndrOcc (ctl_bndrs lclEnv)
+    notTopOccs = [occ | (occ, tl) <- allIdBndrs, not (isTopLevel tl)]
+    enclOcc = case reverse notTopOccs of
+        occ : _ -> [occ]
+        [] -> [occ | (occ, _) : _ <- [allIdBndrs]]
+    sigOccs =
+        [ nameOccName fnNm
+        | imp <- th_implics typedHole
+        , SigSkol uctxt _ _ <- [ic_info imp]
+        , Just fnNm <- [isSigMaybe uctxt]
+        ]
+
+harvestImplicGivens :: SymTable -> [Implication] -> ([HarvestedRule], [Type], SymTable)
+harvestImplicGivens tbl0 implics =
+    foldl' step ([], [], tbl0) (zip [0 :: Int ..] allEvs)
+  where
+    allEvs = concatMap ic_given implics
+    step acc (idx, ev) =
+        let predTy = varType ev
+            eqs = case classifyPredType predTy of
+                EqPred NomEq l r
+                    | typeKind l `tcEqType` typeKind r
+                    , not (l `tcEqType` r) ->
+                        [(l, r)]
+                ClassPred cls args
+                    | getOccString cls `elem` ["~", "~~"]
+                    , r : l : _ <- reverse args
+                    , typeKind l `tcEqType` typeKind r
+                    , not (l `tcEqType` r) ->
+                        [(l, r)]
+                _ -> []
+         in foldl' (addOne idx) acc eqs
+    addOne idx (hrs, seeds, tbl) (l, r) =
+        case translatePattern emptyVarSet tbl l of
+            Nothing -> (hrs, seeds, tbl)
+            Just (pL, tbl1) -> case translatePattern emptyVarSet tbl1 r of
+                Nothing -> (hrs, seeds, tbl)
+                Just (pR, tbl2) ->
+                    let hr = mkBidirectional (SrcGiven ("hg" ++ show idx) (mkNomReflCo l)) True ([], l, r) pL pR
+                     in (hr : hrs, l : r : seeds, tbl2)
+
+harvestHoleLaws ::
+    Module ->
+    OccSet ->
+    GlobalRdrEnv ->
+    [Id] ->
+    SymTable ->
+    TcM ([HarvestedRule], [Type], SymTable)
+harvestHoleLaws homeMod selfOccs rdrEnv localIds tbl0 = do
+    let gblValNames = [greName gre | gre <- globalRdrEnvElts rdrEnv, isValName (greName gre)]
+        hasUnEqSatLaw = any (\gre -> getOccString (greName gre) == "unEqSatLaw") (globalRdrEnvElts rdrEnv)
+        lawTcNames = [greName gre | gre <- globalRdrEnvElts rdrEnv, getOccString (greName gre) == "EqSatLaw"]
+    mbLawTc <- case lawTcNames of
+        nm : _ -> Just <$> tcLookupTyCon nm
+        [] -> pure Nothing
+    gblIds <- catMaybesM (map tcLookupIdMaybe gblValNames)
+    let allIds = nubBy (\a b -> idName a == idName b) (localIds ++ gblIds)
+        usableIds = filter isUsableLawId allIds
+        (plainHrs, plainSeeds, tbl1) = foldl' addPlainLaw ([], [], tbl0) usableIds
+        (wrapHrs, wrapSeeds, tbl2) = case mbLawTc of
+            Just lawTc | hasUnEqSatLaw -> foldl' (addWrappedLaw lawTc) ([], [], tbl1) usableIds
+            _ -> ([], [], tbl1)
+    pure (plainHrs ++ wrapHrs, plainSeeds ++ wrapSeeds, tbl2)
+  where
+    catMaybesM [] = pure []
+    catMaybesM (act : rest) = do
+        mb <- act
+        xs <- catMaybesM rest
+        pure (maybe xs (: xs) mb)
+
+    reservedNames :: [String]
+    reservedNames =
+        ["undefined", "error", "errorWithoutStackTrace", "unsafeCoerce", "eqSat", "liquid", "checkObsEq", "Refl", "sym", "trans", "cong"]
+
+    isSelf nm =
+        (isNothing (nameModule_maybe nm) || nameModule_maybe nm == Just homeMod)
+            && (nameOccName nm `elemOccSet` selfOccs)
+
+    isUsableLawId ident =
+        let nm = idName ident
+            occStr = getOccString ident
+         in not (isSelf nm)
+                && not (isUnderscore (nameOccName nm))
+                && occStr `notElem` reservedNames
+
+    addPlainLaw acc@(hrs, seeds, tbl) ident =
+        case peelLawProp [] (idType ident) of
+            Nothing -> acc
+            Just (innerBndrs, lhs, rhs)
+                | not (typeKind lhs `tcEqType` typeKind rhs) -> acc
+                | lhs `tcEqType` rhs -> acc
+                | otherwise ->
+                    let eqFVs = tyCoVarsOfType lhs `unionVarSet` tyCoVarsOfType rhs
+                        termVars = [v | LBTerm _ v <- innerBndrs]
+                     in if not (all (`elemVarSet` eqFVs) termVars)
+                            then acc
+                            else
+                                let pvs = map lawBinderVar innerBndrs
+                                    patSet = mkVarSet pvs
+                                    meta =
+                                        LawMeta
+                                            { lmName = getOccString ident
+                                            , lmId = ident
+                                            , lmPropTy = idType ident
+                                            , lmOuterBinders = []
+                                            , lmInnerBinders = innerBndrs
+                                            , lmIsWrapped = False
+                                            }
+                                 in case translatePattern patSet tbl lhs of
+                                        Nothing -> acc
+                                        Just (pL, tbl1) -> case translatePattern patSet tbl1 rhs of
+                                            Nothing -> acc
+                                            Just (pR, tbl2)
+                                                | isBareVar pL && isBareVar pR -> acc
+                                                | otherwise ->
+                                                    let hr = mkBidirectional (SrcVerifiedLaw meta) True (pvs, lhs, rhs) pL pR
+                                                     in (hr : hrs, lhs : rhs : seeds, tbl2)
+
+    addWrappedLaw lawTc acc@(hrs, seeds, tbl) ident =
+        case peelEqSatLaw lawTc (idType ident) of
+            Nothing -> acc
+            Just (outerBndrs, propTy, innerBndrs, lhs, rhs)
+                | not (typeKind lhs `tcEqType` typeKind rhs) -> acc
+                | lhs `tcEqType` rhs -> acc
+                | otherwise ->
+                    let pvs = map lawBinderVar (outerBndrs ++ innerBndrs)
+                        patSet = mkVarSet pvs
+                        meta =
+                            LawMeta
+                                { lmName = getOccString ident
+                                , lmId = ident
+                                , lmPropTy = propTy
+                                , lmOuterBinders = outerBndrs
+                                , lmInnerBinders = innerBndrs
+                                , lmIsWrapped = True
+                                }
+                     in case translatePattern patSet tbl lhs of
+                            Nothing -> acc
+                            Just (pL, tbl1) -> case translatePattern patSet tbl1 rhs of
+                                Nothing -> acc
+                                Just (pR, tbl2)
+                                    | isBareVar pL && isBareVar pR -> acc
+                                    | otherwise ->
+                                        let hr = mkBidirectional (SrcVerifiedLaw meta) True (pvs, lhs, rhs) pL pR
+                                         in (hr : hrs, lhs : rhs : seeds, tbl2)
+
+renderHoleProof ::
+    LocalRdrEnv ->
+    [Id] ->
+    SymTable ->
+    HoleGoal ->
+    ProofTree RuleSource SortSym EqSym ->
+    TcM (Maybe String)
+renderHoleProof lclRdr localIds tbl hGoal pt = do
+    let leaves = collectLawLeaves pt
+    mbCalls <- traverse (\(_, lm, varSubst) -> renderLawCall lclRdr localIds tbl lm varSubst) leaves
+    case sequence mbCalls of
+        Nothing -> pure Nothing
+        Just rawCalls -> do
+            let calls = nub rawCalls
+                isDirectForwardLeaf = case pt of
+                    PRule (SrcVerifiedLaw _) Forward _ _ _ _ -> True
+                    _ -> False
+            pure $ Just $ case (hGoal, calls) of
+                (HoleGoalEq _ _, []) -> "Refl"
+                (HoleGoalEq _ _, [c1])
+                    | isDirectForwardLeaf -> c1
+                    | otherwise -> "case " ++ c1 ++ " of { Refl -> Refl }"
+                (HoleGoalEq _ _, cs) ->
+                    "case ("
+                        ++ intercalate ", " cs
+                        ++ ") of { ("
+                        ++ intercalate ", " (replicate (length cs) "Refl")
+                        ++ ") -> Refl }"
+                (HoleGoalCastFun _ _, []) -> "\\x -> x"
+                (HoleGoalCastFun _ _, [c1]) -> "\\x -> case " ++ c1 ++ " of { Refl -> x }"
+                (HoleGoalCastFun _ _, cs) ->
+                    "\\x -> case ("
+                        ++ intercalate ", " cs
+                        ++ ") of { ("
+                        ++ intercalate ", " (replicate (length cs) "Refl")
+                        ++ ") -> x }"
+                (HoleGoalCastLocal vName _ _, []) -> vName
+                (HoleGoalCastLocal vName _ _, [c1]) -> "case " ++ c1 ++ " of { Refl -> " ++ vName ++ " }"
+                (HoleGoalCastLocal vName _ _, cs) ->
+                    "case ("
+                        ++ intercalate ", " cs
+                        ++ ") of { ("
+                        ++ intercalate ", " (replicate (length cs) "Refl")
+                        ++ ") -> "
+                        ++ vName
+                        ++ " }"
+
+renderLawCall ::
+    LocalRdrEnv ->
+    [Id] ->
+    SymTable ->
+    LawMeta ->
+    Map.Map String (Term EqSym) ->
+    TcM (Maybe String)
+renderLawCall lclRdr localIds tbl lm varSubst = do
+    let headStr =
+            let nm = formatIdent (lmName lm)
+             in if lmIsWrapped lm then "unEqSatLaw " ++ nm else nm
+        termBinders = [(vis, v) | LBTerm vis v <- lmOuterBinders lm ++ lmInnerBinders lm]
+    mbArgs <- traverse renderArg termBinders
+    pure ((\args -> unwords (headStr : concat args)) <$> sequence mbArgs)
+  where
+    renderArg (DepFunInferred, _) = pure (Just [])
+    renderArg (vis, v) =
+        case Map.lookup (patVarName v) varSubst >>= reconstructType tbl of
+            Nothing -> pure Nothing
+            Just argTy -> do
+                mbStr <- renderTypeAsTerm lclRdr localIds True argTy
+                pure $ case (vis, mbStr) of
+                    (DepFunVisible, Just s) -> Just [s]
+                    (_, Just s) -> Just ["@" ++ s]
+                    _ -> Nothing
+
+renderTypeAsTerm :: LocalRdrEnv -> [Id] -> Bool -> Type -> TcM (Maybe String)
+renderTypeAsTerm lclRdr localIds needsParens ty0 = case coreFullView ty0 of
+    CastTy inner _ -> renderTypeAsTerm lclRdr localIds needsParens inner
+    TermVarTy v -> pure (resolveLocalVar lclRdr localIds v)
+    TermAppTy f arg -> case resolveLocalVar lclRdr localIds f of
+        Nothing -> pure Nothing
+        Just fName -> do
+            mbArg <- renderTypeAsTerm lclRdr localIds True arg
+            pure ((\a -> parensIf needsParens (formatIdent fName ++ " " ++ a)) <$> mbArg)
+    LitTy lit -> pure $ case lit of
+        NumTyLit n -> Just (show n)
+        StrTyLit fs -> Just (show (unpackFS fs))
+        CharTyLit c -> Just (show c)
+        _ -> Nothing
+    TyConApp tc args
+        | Just dc <- isPromotedDataCon_maybe tc
+        , isVanillaDataCon dc -> do
+            let nUniv = length (dataConUnivTyVars dc)
+                valTys = drop nUniv args
+                dcStr = getOccString dc
+            case (dcStr, valTys) of
+                ("[]", []) -> pure (Just "[]")
+                (":", [h, t]) -> do
+                    mh <- renderTypeAsTerm lclRdr localIds True h
+                    mt <- renderTypeAsTerm lclRdr localIds True t
+                    pure ((\a b -> parensIf needsParens (a ++ " : " ++ b)) <$> mh <*> mt)
+                (_, []) -> pure (Just (formatIdent dcStr))
+                _ -> do
+                    mbVals <- traverse (renderTypeAsTerm lclRdr localIds True) valTys
+                    pure ((\vs -> parensIf needsParens (unwords (formatIdent dcStr : vs))) <$> sequence mbVals)
+        | "T:" `isPrefixOf` getOccString tc -> do
+            let varStr = drop 2 (getOccString tc)
+            nm <- lookupOrig (nameModule (tyConName tc)) (mkVarOcc varStr)
+            mbFun <- tcLookupIdMaybe nm
+            case mbFun of
+                Nothing -> pure Nothing
+                Just funId -> do
+                    mbValArgs <- collectFunValueArgs lclRdr localIds (idType funId) args
+                    pure (renderFunApp needsParens varStr <$> mbValArgs)
+    _ -> pure Nothing
+
+collectFunValueArgs :: LocalRdrEnv -> [Id] -> Type -> [Type] -> TcM (Maybe [String])
+collectFunValueArgs _ _ _ [] = pure (Just [])
+collectFunValueArgs lclRdr localIds funTy (a : as) = case coreFullView funTy of
+    ForAllTy _ b body ->
+        let body' = substTyWith [binderVar b] [a] body
+         in collectFunValueArgs lclRdr localIds body' as
+    DepFunTy _ _ body -> do
+        mbV <- renderTypeAsTerm lclRdr localIds True a
+        mbRest <- collectFunValueArgs lclRdr localIds body as
+        pure ((:) <$> mbV <*> mbRest)
+    FunTy{ft_res = res} -> do
+        mbV <- renderTypeAsTerm lclRdr localIds True a
+        mbRest <- collectFunValueArgs lclRdr localIds res as
+        pure ((:) <$> mbV <*> mbRest)
+    _ -> pure Nothing
+
+resolveLocalVar :: LocalRdrEnv -> [Id] -> Id -> Maybe String
+resolveLocalVar lclRdr localIds v =
+    case [getOccString b | b <- localIds, idUnique b == idUnique v, not (isUnderscore (nameOccName (idName b)))] of
+        s : _ -> Just s
+        [] ->
+            case [getOccString nm | nm <- localRdrEnvElts lclRdr, nameUnique nm == idUnique v, not (isUnderscore (nameOccName nm))] of
+                s : _ -> Just s
+                [] ->
+                    case lookupLocalRdrOcc lclRdr (nameOccName (idName v)) of
+                        Just nm | not (isUnderscore (nameOccName nm)) -> Just (getOccString nm)
+                        _ -> Nothing
+
+renderFunApp :: Bool -> String -> [String] -> String
+renderFunApp needsParens fnStr args
+    | isOperatorStr fnStr, [a, b] <- args = parensIf needsParens (a ++ " " ++ fnStr ++ " " ++ b)
+    | null args = formatIdent fnStr
+    | otherwise = parensIf needsParens (unwords (formatIdent fnStr : args))
+
+isOperatorStr :: String -> Bool
+isOperatorStr [] = False
+isOperatorStr (c : _) = not (isAlpha c || c == '_')
+
+formatIdent :: String -> String
+formatIdent s
+    | isOperatorStr s && s /= "[]" = "(" ++ s ++ ")"
+    | otherwise = s
+
+parensIf :: Bool -> String -> String
+parensIf True s = "(" ++ s ++ ")"
+parensIf False s = s

@@ -28,11 +28,9 @@ import Data.Char (isSpace)
 import Data.Graph qualified as Graph
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, nubBy)
-import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, isJust, isNothing, mapMaybe)
 import Data.Set qualified as Set
-import Data.Time.Clock (getCurrentTime)
 import Data.Word (Word64)
 import Numeric.Natural (Natural)
 import Text.Read (readMaybe)
@@ -107,14 +105,13 @@ import GHC.HsToCore.Monad (initDsTc)
 import GHC.Iface.Env (lookupOrig)
 import GHC.Linker.Loader (getLoaderState, initLoaderState, loadDecls)
 import GHC.Linker.Types (
-    LinkablePart (DotGBC),
     LinkableUsage,
-    LinkableWith (..),
     PkgsLoaded,
     bco_loader_state,
     emptyBytecodeLoaderState,
     lookupInfoTableBytecodeState,
     lookupNameBytecodeState,
+    mkModuleByteCodeLinkable,
  )
 import GHC.Plugins hiding (TcPlugin, (<>))
 import GHC.Runtime.Interpreter (Interp, evalString)
@@ -2841,9 +2838,8 @@ loadLocalDataConItbls interp hscEnv locSpan uniq tycons = do
             (stgBinds0, _, _) <- coreToStg (initCoreToStgOpts dflags) itblMod dummyLoc prepdBinds
             (stgBindsWithFvs, _) <- stg2stg logger icInScope (initStgPipelineOpts dflags True) itblMod stgBinds0
             bcos <- byteCodeGen hscEnv itblMod (map fst stgBindsWithFvs) missingTyCons Nothing [] Strict.Nothing
-            bcoTime <- getCurrentTime
             mbc <- ByteCode.mkModuleByteCode itblMod bcos []
-            loadDecls interp hscEnv locSpan (Linkable bcoTime itblMod (NE.singleton (DotGBC mbc)))
+            loadDecls interp hscEnv locSpan (mkModuleByteCodeLinkable mbc)
 
 resolveFreeLocalDicts :: CachedObsEnv -> NameEnv (Id, CoreExpr) -> CoreExpr -> TcM CoreExpr
 resolveFreeLocalDicts cenv locals expr = do

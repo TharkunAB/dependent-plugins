@@ -1,5 +1,20 @@
 # Revision history for dependent-ott
 
+## 0.2.1.0 -- 2026-12-02
+
+* Remove unsound definitional regularity for open type variables in `Coe`
+  (`Coe p x ==> x` now reduces only for canonical ground types such as `Bool`,
+  `Nat`, `()`, `Ordering`, `Void`, and nullary algebraic types; added negative
+  control `badNoOpenRegularity`).
+* Deeply force structural proof representations (nested tuples and inner
+  `(:~=:)` witnesses) inside `ObsCoe` and `ObsTransport` before casting,
+  preventing segfaults on nested divergent fake proofs such as
+  `MkObsEq (undefined, undefined) :: (Int, Bool) :~=: (Bool, Int)`.
+* Broaden `SProp`-like proof irrelevance (`isObsPropKind`) across the closed
+  observational-proposition fragment (`x :~=: y`, `ObsEqRep a x y`, `()`,
+  `Void`, tuples of `ObsProp`, and functions/`foreach` returning `ObsProp`).
+* Document exact divergences from kernel `TT^obs` / OTT in `README.md`.
+
 ## 0.2.0.0 -- 2026-12-02
 
 * Remove Nuprl/ETT equality reflection completely: delete `ObsEqGiven` and

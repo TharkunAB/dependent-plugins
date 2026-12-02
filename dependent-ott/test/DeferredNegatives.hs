@@ -21,12 +21,14 @@ module DeferredNegatives (
     badColorNeq,
     badTypeNeq,
     badCoeTarget,
+    badNoOpenRegularity,
     badStrictTotalUnchecked,
     badNoReflectionTerm,
     badNoReflectionType,
     badNoImplicitTransport,
 ) where
 
+import Data.Kind (Type)
 import Data.Type.Equality ((:~:) (Refl))
 import Prelude (Bool (..), Ordering)
 
@@ -65,6 +67,13 @@ badTypeNeq = MkObsEq ()
 -- | Wrong 'Coe' target: @Coe p 'True@ reduces to @'True@, not @'False@.
 badCoeTarget :: forall (p :: Bool :~=: Bool). Coe p 'True :~: 'False
 badCoeTarget = Refl
+
+-- | Real OTT does NOT have definitional regularity on an open type variable @a@:
+-- @Coe p x :~: x@ for abstract @a :: Type@ MUST be rejected.
+badNoOpenRegularity ::
+    forall (a :: Type) (p :: a :~=: a) (x :: a).
+    Coe p x :~: x
+badNoOpenRegularity = Refl
 
 -- | Under @strict-total@, transport across an unchecked function must be rejected.
 badStrictTotalUnchecked :: Prop (uncheckedNot . uncheckedNot) -> Prop id

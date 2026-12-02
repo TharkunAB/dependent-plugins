@@ -1,8 +1,18 @@
 # dependent-ott
 
+> **Note:** Vibecoded experiment — an exploratory GHC plugin testing how far `typeEvalPlugin` and `tcPlugin` can approximate Observational Type Theory (OTT) in Dependent Haskell, not a faithful kernel implementation of `TT^obs`.
+
 `dependent-ott` is a **reflection-free** Observational Type Theory (OTT) library (`Dependent.OTT`) and companion GHC plugin (`Dependent.Plugin.OTT`) for Dependent Haskell (`-XDependentTypes`).
 
-It follows Altenkirch, McBride, and Swierstra (*Observational Equality, Now!*, PLPV 2007) and Pujet and Tabareau (*Observational Equality: Now for Good*, POPL 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
+It is inspired by Altenkirch, McBride, and Swierstra (*Observational Equality, Now!*, PLPV 2007) and Pujet and Tabareau (*Observational Equality: Now for Good*, POPL 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
+
+## Where this diverges from real OTT (`TT^obs`)
+
+GHC Core is System FC, not a dedicated OTT kernel. Keep these concrete divergences in mind:
+
+- **No native `SProp` universe in GHC Core:** `ObsEqRep` lives in `Type` (`() :: Type`, `Void :: Type`, tuples, functions), not a definitionally irrelevant strict-proposition sort `SProp`. The `tcPlugin` approximates `SProp` proof irrelevance by discharging Wanted `[W] p ~# q` equalities across the closed `ObsProp` fragment (`x :~=: y`, `ObsEqRep a x y`, `()`, `Void`, tuples of `ObsProp`, and functions/`foreach` returning `ObsProp`), but GHC's built-in `eqType` and `OpenTypeEval` do not treat `SProp` terms as definitionally irrelevant everywhere without a kernel sort.
+- **Separate type-level `Coe` and term-level `coe`/`substObs`:** GHC plugins cannot add a single kernel eliminator that computes identically in both Core terms and open types. Type-level `Coe` reduces via `typeEvalPlugin` on canonical ground types (`Bool`, `Nat`, `()`, `Ordering`, `Void`, nullary ADTs — **not** open type variables, matching real OTT where regularity on open `a` is only propositional) and structurally on pairs, `Maybe`, lists, and `Either`. Term-level `coe`/`substObs` are explicit functions implemented with `Representational` casts.
+- **Laziness and function proofs:** Term-level `coe` and `substObs` deeply force structural proof representations (nested tuples and inner `(:~=:)` witnesses down to `()` / `Void`) before casting, so fake proofs such as `MkObsEq (undefined, undefined) :: (Int, Bool) :~=: (Bool, Int)` diverge safely rather than segfaulting. For function proofs `(f :: a %U -> b) :~=: g`, Haskell can only force the outer closure to WHNF, not all inputs.
 
 ## Reflection-free design (not Nuprl/ETT)
 

@@ -15,8 +15,10 @@ import Data.Type.Equality ((:~:) (Refl))
 import GHC.Matchability (U)
 import Prelude (
     Bool (..),
+    Char,
     Either (..),
     IO,
+    Int,
     Maybe (..),
     Ordering,
     String,
@@ -33,13 +35,14 @@ import Prelude (
 import Client (
     clientCoeEitherLeft,
     clientCoeEitherRight,
+    clientCoeGroundBool,
+    clientCoeGroundNat,
     clientCoeListCons,
     clientCoeMaybeJust,
     clientCoePair,
-    clientCoeRegularity,
-    clientCohRefl,
+    clientCohReflBool,
     clientColorBoxEq,
-    clientHeqRefl,
+    clientHeqReflBool,
     clientTermCoe,
  )
 import DeferredNegatives (
@@ -47,6 +50,7 @@ import DeferredNegatives (
     badCoeTarget,
     badColorNeq,
     badNoImplicitTransport,
+    badNoOpenRegularity,
     badNoReflectionTerm,
     badNoReflectionType,
     badNotEqId,
@@ -67,6 +71,7 @@ import Dependent.OTT (
     HEq (..),
     HasObsEq (..),
     Nat (..),
+    ObsEqRep,
     ObsIso (..),
     Void,
     castObs,
@@ -207,7 +212,7 @@ colorFlipIso :: ObsIso Color Color
 colorFlipIso = MkObsIso flipColor unflipColor flipUnflipEqId unflipFlipEqId
 
 -- ---------------------------------------------------------------------------
--- 4. Reflection-free explicit transport, structural coe, and SProp UIP
+-- 4. Reflection-free explicit transport, structural coe, and broadened SProp UIP
 -- ---------------------------------------------------------------------------
 
 transportSubst :: Prop (not . not) -> Prop id
@@ -230,10 +235,45 @@ uipBoolTrue ::
         :~: ('MkObsEq '() :: 'True :~=: 'True)
 uipBoolTrue = obsUip
 
-uipBareBool ::
+uipBareObsEq ::
     forall (a :: Type) (x :: a) (y :: a) (p :: x :~=: y) (q :: x :~=: y).
     p :~: q
-uipBareBool = Refl
+uipBareObsEq = Refl
+
+uipBareVoid :: forall (v1 :: Void) (v2 :: Void). v1 :~: v2
+uipBareVoid = Refl
+
+uipBareUnit :: forall (u1 :: ()) (u2 :: ()). u1 :~: u2
+uipBareUnit = Refl
+
+uipBareObsEqRep ::
+    forall (a :: Type) (x :: a) (y :: a) (r1 :: ObsEqRep a x y) (r2 :: ObsEqRep a x y).
+    r1 :~: r2
+uipBareObsEqRep = Refl
+
+uipBareTupleObs ::
+    forall
+        (a :: Type)
+        (b :: Type)
+        (x :: a)
+        (y :: a)
+        (u :: b)
+        (v :: b)
+        (p1 :: (x :~=: y, u :~=: v))
+        (p2 :: (x :~=: y, u :~=: v)).
+    p1 :~: p2
+uipBareTupleObs = Refl
+
+uipBareFunObs ::
+    forall
+        (a :: Type)
+        (b :: Type)
+        (x :: b)
+        (y :: b)
+        (h1 :: a %U -> (x :~=: y))
+        (h2 :: a %U -> (x :~=: y)).
+    h1 :~: h2
+uipBareFunObs = Refl
 
 -- ---------------------------------------------------------------------------
 -- Runtime harness
@@ -284,14 +324,15 @@ main = do
         MkObsIso f g _ _ ->
             assert "reverseSelfIso round-trip" (f (g [True, False, True]) == [True, False, True])
 
-    -- 3. Automatic user-ADT, Type, Coe (Pair/Maybe/List/Either), and HEq via typeEvalPlugin
+    -- 3. Automatic user-ADT, Type, Coe (ground + Pair/Maybe/List/Either), and HEq
     () <- case colorSame of MkObsEq () -> pure ()
     () <- case boxSame of MkObsEq (MkObsEq (), MkObsEq ()) -> pure ()
     () <- case taggedSame of MkObsEq (MkObsEq (MkObsEq ())) -> pure ()
     () <- case typeSame of MkObsEq (MkObsEq ()) -> pure ()
     () <- case typeArrowSame of MkObsEq (MkObsEq (), MkObsEq ()) -> pure ()
     () <- case clientColorBoxEq of MkObsEq (MkObsEq (), MkObsEq ()) -> pure ()
-    () <- case clientCoeRegularity @Bool @('MkObsEq '()) @'True of Refl -> pure ()
+    () <- case clientCoeGroundBool @('MkObsEq '()) @'True of Refl -> pure ()
+    () <- case clientCoeGroundNat @('MkObsEq '()) @'Zero of Refl -> pure ()
     () <- case clientCoePair @Bool @Nat @Bool @Nat @('MkObsEq '( 'MkObsEq '(), 'MkObsEq '())) @'True @'Zero of Refl -> pure ()
     () <- case clientCoeMaybeJust @Bool @Bool @('MkObsEq ('MkObsEq '())) @'True of Refl -> pure ()
     () <- case clientCoeListCons @Bool @Bool @('MkObsEq ('MkObsEq '())) @'True @'[] of Refl -> pure ()
@@ -299,8 +340,8 @@ main = do
     () <- case clientCoeEitherRight @Bool @Nat @Bool @Nat @('MkObsEq '( 'MkObsEq '(), 'MkObsEq '())) @'Zero of Refl -> pure ()
     () <- case coeMaybeNothing @Bool @Bool @('MkObsEq ('MkObsEq '())) of Refl -> pure ()
     () <- case coeListNil @Bool @Bool @('MkObsEq ('MkObsEq '())) of Refl -> pure ()
-    () <- case clientCohRefl @Bool @('MkObsEq '()) True of MkObsEq () -> pure ()
-    () <- case clientHeqRefl @Bool @('MkObsEq '()) True of MkHEq (MkObsEq ()) -> pure ()
+    () <- case clientCohReflBool @('MkObsEq '()) True of MkObsEq () -> pure ()
+    () <- case clientHeqReflBool @('MkObsEq '()) True of MkHEq (MkObsEq ()) -> pure ()
     assert "clientTermCoe" (clientTermCoe True == True)
     let _checkVoid1 = colorDiffVoid
         _checkVoid2 = taggedDiffVoid
@@ -309,7 +350,7 @@ main = do
         MkObsIso f g _ _ ->
             assert "colorFlipIso round-trip" (f (g R) == R && f (g G) == G && f (g B) == B)
 
-    -- 4. Reflection-free explicit transport, structural coe combinators, and SProp UIP
+    -- 4. Reflection-free explicit transport, structural coe, and broadened SProp UIP
     assert "transportSubst preserves payload" (unProp (transportSubst (MkProp 42)) == 42)
     assert "transportSubstSym preserves payload" (unProp (transportSubstSym (MkProp 43)) == 43)
     assert "transportListRev preserves payload" (unListProp (transportListRev (MkListProp 123)) == 123)
@@ -328,20 +369,39 @@ main = do
     assert "coeEither Right" (coeEither boolEq natEq (Right Zero) == Right Zero)
     assert "coeFun" (coeFun boolEq boolEq not True == False)
     () <- case uipBoolTrue of Refl -> pure ()
-    () <- case uipBareBool @Bool @'True @'True @('MkObsEq '()) @('MkObsEq '()) of Refl -> pure ()
+    () <- case uipBareObsEq @Bool @'True @'True @('MkObsEq '()) @('MkObsEq '()) of Refl -> pure ()
+    () <- case uipBareUnit @'() @'() of Refl -> pure ()
+    () <- case uipBareObsEqRep @Bool @'True @'True @'() @'() of Refl -> pure ()
+    () <- case uipBareTupleObs @Bool @Nat @'True @'True @'Zero @'Zero @'( 'MkObsEq '(), 'MkObsEq '()) @'( 'MkObsEq '(), 'MkObsEq '()) of
+        Refl -> pure ()
+    let _checkVoidUip = uipBareVoid
+        _checkFunUip = uipBareFunObs
 
-    -- 5. Strictness soundness: divergent fake proof of Bool :~=: Ordering must fail at runtime
-    assertErrorCall "strict fake proof" (coe (error "fake proof" :: Bool :~=: Ordering) True)
+    -- 5. Deep strictness soundness: flat and nested divergent fake proofs fail safely (no segfault!)
+    assertErrorCall "strict fake ground proof" (coe (error "fake proof" :: Bool :~=: Ordering) True)
+    assertErrorCall
+        "deep strict fake pair proof (both bottom)"
+        (coe (MkObsEq (error "boom1", error "boom2") :: (Int, Bool) :~=: (Bool, Int)) (1 :: Int, True))
+    assertErrorCall
+        "deep strict fake pair proof (2nd component bottom)"
+        (coe (MkObsEq (MkObsEq (), error "boom2") :: (Int, Bool) :~=: (Int, Char)) (1 :: Int, True))
+    assertErrorCall
+        "deep strict fake nested Maybe (Int, Bool) proof"
+        ( coe
+            (MkObsEq (MkObsEq (error "deep1", error "deep2")) :: Maybe (Int, Bool) :~=: Maybe (Bool, Int))
+            (Just (1 :: Int, True))
+        )
 
-    -- 6. Negative controls (all 9 deferred type errors must fire, including 3 reflection-free checks!)
+    -- 6. Negative controls (all 10 deferred type errors must fire)
     assertDeferredTypeError "badBoolEq" badBoolEq
     assertDeferredTypeError "badNotEqId" (happly badNotEqId True)
     assertDeferredTypeError "badColorNeq" badColorNeq
     assertDeferredTypeError "badTypeNeq" badTypeNeq
     assertDeferredTypeError "badCoeTarget" (badCoeTarget @('MkObsEq '()))
+    assertDeferredTypeError "badNoOpenRegularity" (badNoOpenRegularity @Bool @('MkObsEq '()) @'True)
     assertDeferredTypeError "badStrictTotalUnchecked" (badStrictTotalUnchecked (MkProp 1))
     assertDeferredTypeError "badNoReflectionTerm" (badNoReflectionTerm notNotEqId)
     assertDeferredTypeError "badNoReflectionType" (badNoReflectionType notNotEqId)
     assertDeferredTypeError "badNoImplicitTransport" (badNoImplicitTransport notNotEqId (MkProp 1))
 
-    putStrLn "dependent-ott-test: ALL PASSED (30 positive + 1 strictness + 9 negative controls)"
+    putStrLn "dependent-ott-test: ALL PASSED (35 positive + 4 strictness + 10 negative controls)"

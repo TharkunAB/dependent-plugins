@@ -52,13 +52,15 @@ Unlike Extensional Type Theory (Nuprl/ETT), @dependent-ott@ never reflects
 * Companion plugin "Dependent.Plugin.OTT" installs:
 
   1. A GHC @typeEvalPlugin@ hook evaluating stuck 'ObsEqRep' on arbitrary user
-     ADTs and @ObsEqRep Type@, plus type-level 'Coe' regularity
-     (@Coe p x ==> x@) and structural rules on pairs, @Maybe@, lists, and
-     @Either@.
-  2. A GHC @tcPlugin@ hook restricted to @SProp@-style proof irrelevance
-     ('obsUip' and bare @[W] p ~# q@ strictly on @x :~=: y@ proofs) and
-     totality-gated explicit term-level @Representational@ eliminators
-     ('ObsCoe', 'ObsTransport').
+     ADTs and @ObsEqRep Type@, plus type-level 'Coe' on canonical ground types
+     (@Bool@, @Nat@, etc. — never open type variables) and structural rules on
+     pairs, @Maybe@, lists, and @Either@.
+  2. A GHC @tcPlugin@ hook restricted to @SProp@-like proof irrelevance across
+     the closed @ObsProp@ fragment ('obsUip' and bare @[W] p ~# q@ on
+     @x :~=: y@, @ObsEqRep@, @()@, @Void@, @ObsProp@ tuples, and functions
+     returning @ObsProp@) and totality-gated explicit term-level
+     @Representational@ eliminators ('ObsCoe', 'ObsTransport') that deeply
+     force structural proof witnesses.
 
 = POPL 2006 moral contract
 

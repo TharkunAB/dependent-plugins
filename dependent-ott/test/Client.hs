@@ -7,19 +7,20 @@
 
 {- | Separate-module client verifying that "Dependent.Plugin.OTT"'s
 @typeEvalPlugin@ and @tcPlugin@ work across module boundaries with inferred
-kinds, structural 'Coe' rules (including @Either@), heterogeneous coherence,
-and reflection-free term coercions.
+kinds, canonical ground 'Coe', structural 'Coe' rules (Pair/Maybe/List/Either),
+heterogeneous coherence, and reflection-free term coercions.
 -}
 module Client (
     clientColorBoxEq,
-    clientCoeRegularity,
+    clientCoeGroundBool,
+    clientCoeGroundNat,
     clientCoePair,
     clientCoeMaybeJust,
     clientCoeListCons,
     clientCoeEitherLeft,
     clientCoeEitherRight,
-    clientCohRefl,
-    clientHeqRefl,
+    clientCohReflBool,
+    clientHeqReflBool,
     clientTermCoe,
 ) where
 
@@ -37,7 +38,7 @@ import Dependent.OTT (
     CoeMaybeElem,
     CoeSnd,
     HEq,
-    HasObsEq,
+    Nat,
     coe,
     cohRefl,
     heqRefl,
@@ -48,11 +49,17 @@ import Dependent.OTT (
 clientColorBoxEq :: 'MkBox 'R 'G :~=: 'MkBox 'R 'G
 clientColorBoxEq = MkObsEq (MkObsEq (), MkObsEq ())
 
--- | Open regularity: @Coe p x ==> x@ for any open type @a@ and proof @p :: a :~=: a@.
-clientCoeRegularity ::
-    forall (a :: Type) (p :: a :~=: a) (x :: a).
+-- | Canonical ground coercion on @Bool@: @Coe p x ==> x@.
+clientCoeGroundBool ::
+    forall (p :: Bool :~=: Bool) (x :: Bool).
     Coe p x :~: x
-clientCoeRegularity = Refl
+clientCoeGroundBool = Refl
+
+-- | Canonical ground coercion on @Nat@: @Coe p n ==> n@.
+clientCoeGroundNat ::
+    forall (p :: Nat :~=: Nat) (n :: Nat).
+    Coe p n :~: n
+clientCoeGroundNat = Refl
 
 -- | Pair coercion distributes into component 'Coe' via 'CoeFst' and 'CoeSnd'.
 clientCoePair ::
@@ -103,21 +110,19 @@ clientCoeEitherRight ::
     Coe p ('Right y) :~: 'Right (Coe (CoeEitherRight p) y)
 clientCoeEitherRight = Refl
 
--- | Coherence of reflexive coercion: @Coe p x :~=: x@ for any open @a@.
-clientCohRefl ::
-    forall (a :: Type) (p :: a :~=: a).
-    (HasObsEq a) =>
-    foreach (x :: a) ->
+-- | Coherence of reflexive ground coercion on @Bool@: @Coe p x :~=: x@.
+clientCohReflBool ::
+    forall (p :: Bool :~=: Bool).
+    foreach (x :: Bool) ->
     Coe p x :~=: x
-clientCohRefl x = cohRefl x
+clientCohReflBool x = cohRefl x
 
--- | Reflexive heterogeneous observational equality via 'Coe' regularity.
-clientHeqRefl ::
-    forall (a :: Type) (p :: a :~=: a).
-    (HasObsEq a) =>
-    foreach (x :: a) ->
+-- | Reflexive heterogeneous observational equality on canonical @Bool@.
+clientHeqReflBool ::
+    forall (p :: Bool :~=: Bool).
+    foreach (x :: Bool) ->
     HEq x (Coe p x)
-clientHeqRefl x = heqRefl @p x
+clientHeqReflBool x = heqRefl @p x
 
 -- | Reflection-free term-level 'coe' along @Bool :~=: Bool@.
 clientTermCoe :: Bool -> Bool

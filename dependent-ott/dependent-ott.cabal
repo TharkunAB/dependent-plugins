@@ -1,0 +1,82 @@
+cabal-version: 3.4
+name: dependent-ott
+version: 0.1.0.0
+synopsis: Observational Type Theory (OTT) equality library and GHC plugin for Dependent Haskell
+description:
+  @dependent-ott@ provides an Observational Equality library ('Dependent.OTT')
+  and companion GHC typechecker plugin ('Dependent.Plugin.OTT') for Dependent
+  Haskell (@-XDependentTypes@).
+  .
+  'Dependent.OTT' defines the open type family 'ObsEqRep' by structural
+  induction on types and wraps it in the injective zero-cost newtype 'ObsEq'.
+  Function equality is defined extensionally as pointwise equality
+  (@ObsEqRep (a %U -> b) f g = foreach (x :: a) -> ObsEq b (f x) (g x)@),
+  giving definitional function extensionality ('funext') and observational
+  isomorphisms ('ObsIso').
+  .
+  'Dependent.Plugin.OTT' installs both a @typeEvalPlugin@ and a @tcPlugin@:
+  .
+  * @typeEvalPlugin@: automatic structural 'ObsEqRep' reduction for arbitrary
+    user-defined algebraic datatypes (same constructor reduces to field
+    conjunction; distinct constructors reduce to @Void@), structural
+    @ObsEqRep Type@ head reduction, and 'Coe' regularity and structural
+    reduction on pairs, @Maybe@, and lists.
+  * @tcPluginSolve@: observational transport ('substObs', 'castObs', and bare
+    @[W] p x ~# p y@ from @[G] ObsEqGiven a x y@), term coercion ('ObsCoe'),
+    and proof irrelevance / UIP ('obsUip'), gated by GHC's totality metadata
+    ('VerdictTotal') under the POPL 2006 fast-and-loose moral contract
+    (Danielsson, Hughes, Jansson, and Gibbons).
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Dependent Types, Compiler Plugins
+build-type: Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-ott
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules:
+    Dependent.OTT
+    Dependent.Plugin.OTT
+
+  other-modules:
+    Dependent.OTT.Primitives
+
+  build-depends:
+    base >=4.20 && <5,
+    containers >=0.6 && <0.9,
+    ghc >=10.1 && <10.3,
+
+test-suite dependent-ott-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  ghc-options: -dynamic-too
+  other-modules:
+    Client
+    DeferredNegatives
+    Defs
+    UncheckedDefs
+
+  build-depends:
+    base,
+    dependent-ott,
+    ghc-experimental,

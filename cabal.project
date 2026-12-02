@@ -4,6 +4,7 @@ packages:
   dependent-eqsat
   dependent-ott
   dependent-xtt
+  dependent-proof-search
 
 -- Temporary git source for cfta:egraph (Data.CFTA.EGraph.Proof and
 -- Data.CFTA.SlottedEGraph from TharkunAB/cfta main).

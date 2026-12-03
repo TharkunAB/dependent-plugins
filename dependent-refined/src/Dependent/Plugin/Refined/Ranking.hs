@@ -3,7 +3,7 @@
 -- | Checked ranking certificates for first-order Core SCCs.
 module Dependent.Plugin.Refined.Ranking (proveRankingScc) where
 
-import Control.Monad (guard)
+import Control.Monad (forM, guard)
 import Control.Monad.State.Strict (StateT, execStateT, gets, lift, modify')
 import Data.List (find, intersect, nub, sort)
 import Data.Maybe (catMaybes)
@@ -12,6 +12,7 @@ import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
 import GHC.Plugins
 
+import Dependent.Plugin.Refined.HelperBounds (ConstructorRank, HelperBound, helperFacts, proveHelperBound)
 import Dependent.Plugin.Refined.Smt (
     MeasureClause (..),
     MeasureSpec (..),
@@ -24,7 +25,7 @@ import Dependent.Plugin.Refined.Smt (
 import Language.Fixpoint.Types qualified as F
 
 -- | An instantiated datatype and its checked constructor field projections.
-data Measure = Measure !Type ![(DataCon, [Type], Integer, [(Int, Integer)])]
+data Measure = Measure !Type ![ConstructorRank]
 
 -- | The supported interpretations of a Core value in a ranking query.
 data Value
@@ -44,6 +45,7 @@ data Walk = Walk
     { walkBudget :: !Int
     , walkSymbols :: ![(F.Symbol, F.Sort)]
     , walkSteps :: ![Step]
+    , walkHelperFacts :: ![F.Expr]
     }
 
 -- | A traversal that fails for unsupported Core or when its budget runs out.
@@ -75,14 +77,21 @@ A solver failure rejects a candidate. It does not prove divergence.
 -}
 
 -- | Prove a ranking function for all calls in a supported first-order SCC.
-proveRankingScc :: RefinedPluginOpts -> IO Bool -> [TotalityBinding] -> IO Bool
-proveRankingScc opts rulesSafe bindings = case prepare of
+proveRankingScc :: RefinedPluginOpts -> IO Bool -> (Id -> IO (Maybe CoreExpr)) -> [TotalityBinding] -> IO Bool
+proveRankingScc opts rulesSafe lookupHelper bindings = case prepare of
     Nothing -> pure False
-    Just (measures, work, candidates) -> do
+    Just (measures, members, candidates) -> do
         safe <- rulesSafe
         valid <- if safe then allM nonnegative measures else pure False
         if valid
-            then anyM (prove (walkSymbols work) . obligations (walkSteps work)) candidates
+            then do
+                helpers <- verifiedHelpers measures members
+                case execStateT (mapM_ (walkMember (valueOf measures) helpers members) members) (Walk 512 [] [] []) of
+                    Just work | not (null (walkSteps work)) ->
+                        anyM
+                            (prove (walkSymbols work) . F.PImp (F.PAnd (walkHelperFacts work)) . obligations (walkSteps work))
+                            candidates
+                    _ -> pure False
             else pure False
   where
     prepare = do
@@ -93,12 +102,29 @@ proveRankingScc opts rulesSafe bindings = case prepare of
             specs = optMeasures opts
         guard (all (\spec -> length (filter (matchesMeasure spec) tyCons) <= 1) specs)
         measures <- catMaybes <$> traverse (measureFor specs) paramTypes
-        work <- execStateT (mapM_ (walkMember (valueOf measures) members) members) (Walk 512 [] [])
-        guard (not (null (walkSteps work)))
         let slots = [(fn, [i | (i, v) <- zip [0 ..] params, hasRank measures v]) | Member fn _ params _ <- members]
             candidates = rankCandidates slots
         guard (not (null candidates))
-        pure (measures, work, take 32 candidates)
+        pure (measures, members, take 32 candidates)
+
+    verifiedHelpers measures members = do
+        let membersSet = mkVarSet [fn | Member fn _ _ _ <- members]
+            eligible v = isId v && not (v `elemVarSet` membersSet)
+            freeIds = nub [v | Member _ _ _ body <- members, v <- exprSomeFreeVarsList eligible body]
+            measured v = do
+                (_, _, _, input, output) <- splitFunTy_maybe (idType v)
+                guard (eqType input output)
+                case valueOf measures input of
+                    Just (MeasuredValue measure) -> Just measure
+                    _ -> Nothing
+            candidates = take 16 [(v, measure) | v <- freeIds, Just measure <- [measured v]]
+        proven <- forM candidates $ \(v, Measure domain clauses) -> do
+            body <- lookupHelper v
+            bound <- case body of
+                Just rhs -> proveHelperBound opts domain clauses addTerms v rhs
+                Nothing -> pure Nothing
+            pure ((v,) <$> bound)
+        pure (mkVarEnv (catMaybes proven))
 
     memberOf binding = do
         let (params, body) = collectBinders (tbExpr binding)
@@ -236,8 +262,8 @@ nameValue valueOfType v (Just value) = do
     pure (Just symbol, [equal symbol value])
 
 -- | Check the body and collect every call to an SCC member.
-walkMember :: (Type -> Maybe Value) -> [Member] -> Member -> Ranking ()
-walkMember valueOfType members (Member source typeParams params body) = do
+walkMember :: (Type -> Maybe Value) -> IdEnv HelperBound -> [Member] -> Member -> Ranking ()
+walkMember valueOfType helpers members (Member source typeParams params body) = do
     (ranks, assumptions) <- unzip <$> traverse (bindValue valueOfType) params
     let walkExpr scope guards expr = do
             remaining <- gets walkBudget
@@ -289,6 +315,14 @@ walkMember valueOfType members (Member source typeParams params body) = do
                 left <- walkExpr scope guards a
                 right <- walkExpr scope guards b
                 pure (op <$> left <*> right)
+            | Just bound <- lookupVarEnv helpers fun
+            , [arg] <- args
+            , not (isTyCoArg arg) = do
+                input <- walkExpr scope guards arg >>= lift
+                output <- newSymbol F.intSort
+                let facts = F.PImp (F.PAnd (nonNeg input : guards)) (F.PAnd (helperFacts bound input output))
+                modify' (\st -> st{walkHelperFacts = facts : walkHelperFacts st})
+                pure (Just output)
             | Just dc <- isDataConId_maybe fun
             , all isTyCoArg args
             , zeroPayloadProofDataCon_maybe (exprType expr) == Just dc =

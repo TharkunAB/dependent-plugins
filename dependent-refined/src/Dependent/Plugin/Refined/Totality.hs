@@ -62,10 +62,17 @@ import Language.Fixpoint.Types qualified as F
 import GHC.Builtin.Modules (gHC_INTERNAL_NUM_INTEGER)
 import GHC.Core.Predicate (Pred (ClassPred), classifyPredType, isDictId)
 import GHC.Core.Rules.Trust (ruleReach, trustedClosedRule)
+import GHC.Core.SimpleOpt (SimpleOpts (so_eta_red), simpleOptExpr)
 import GHC.Core.TyCo.Compare (eqType)
+import GHC.Data.OrdList (fromOL)
+import GHC.Driver.Config (initSimpleOpts)
+import GHC.Hs.Utils (CollectFlag (CollNoDictBinders), collectHsBindBinders)
+import GHC.HsToCore.Binds (dsTopLHsBinds)
+import GHC.HsToCore.Monad (initDs)
 import GHC.Plugins hiding (TcPlugin, msg, (<>))
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners, unfoldingTemplateOrDFun)
 import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
+import GHC.Types.Error (errorsFound)
 import GHC.Types.Unique (getKey)
 import GHC.Unit.External (ExternalPackageState (eps_rule_base))
 
@@ -124,7 +131,7 @@ refinedTotalityCheckPlugin opts =
                                 _ -> TotalityPluginUnknown
             _ | eligible ctx -> do
                 let rulesSafe = not <$> anyM (\b -> hasUntrustedRules ctx (tbId b) (tbExpr b)) bindings
-                proved <- proveRankingScc opts rulesSafe bindings
+                proved <- proveRankingScc opts rulesSafe (helperBody ctx) bindings
                 pure (if proved then TotalityPluginTotal provenance else TotalityPluginUnknown)
               | otherwise -> pure TotalityPluginUnknown
         , totalityPluginStop = \() -> pure ()
@@ -134,6 +141,44 @@ refinedTotalityCheckPlugin opts =
     eligible ctx = fst (tcc_builtin_reason ctx) `elem` [ReasonNoDecrease, ReasonCallsNotTotal, ReasonTooManyGraphs]
     anyM _ [] = pure False
     anyM f (x : xs) = f x >>= \ok -> if ok then pure True else anyM f xs
+
+-- | Obtain checked Core for an exact, previously verified helper.
+helperBody :: TotalityCheckCtx -> Id -> IO (Maybe CoreExpr)
+helperBody ctx fn
+    | Just VerdictTotal{} <- tcc_lookup_verdict ctx name = do
+        candidate <-
+            if isLocalId fn || nameModule_maybe name == Just (tcg_semantic_mod tcgEnv)
+                then localBody
+                else pure stableBody
+        case candidate of
+            Just rhs | eqType (exprType rhs) (idType fn) -> do
+                rewritten <- hasUntrustedRules ctx fn rhs
+                pure (if rewritten then Nothing else Just rhs)
+            _ -> pure Nothing
+    | otherwise = pure Nothing
+  where
+    name = idName fn
+    tcgEnv = tcc_tcg_env ctx
+    unfolding = realIdUnfolding fn
+    stableBody
+        | isStableUserUnfolding unfolding = maybeUnfoldingTemplate unfolding
+        | otherwise = Nothing
+
+    -- Re-desugar the exact zonked local binding. Running the module
+    -- desugarer here would re-enter the totality plugin.
+    localBody = case filter definesHelper (tcg_binds tcgEnv) of
+        [binding] -> do
+            let hscEnv = hscUpdateFlags (flip gopt_unset Opt_EnableRewriteRules) (tcc_hsc_env ctx)
+                opts = (initSimpleOpts (hsc_dflags hscEnv)){so_eta_red = False}
+            (diagnostics, core) <- initDs hscEnv tcgEnv (dsTopLHsBinds [binding])
+            pure $ case core of
+                Just pairs | not (errorsFound diagnostics) ->
+                    case [rhs | (v, rhs) <- fromOL pairs, idName v == name] of
+                        [rhs] -> Just (simpleOptExpr opts rhs)
+                        _ -> Nothing
+                _ -> Nothing
+        _ -> pure Nothing
+    definesHelper = any ((== name) . idName) . collectHsBindBinders CollNoDictBinders . unLoc
 
 -- | Check local and imported rules before using standard arithmetic semantics.
 hasUntrustedRules :: TotalityCheckCtx -> Id -> CoreExpr -> IO Bool

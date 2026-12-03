@@ -20,6 +20,8 @@ category: Dependent Types, Compiler Plugins
 build-type: Simple
 extra-source-files:
   test/fixtures/NegChcLoop.hs
+  test/fixtures/RefinedHelperNegative.hs
+  test/fixtures/RefinedHelperTypeEquality.hs
   test/fixtures/RefinedMeasureNegative.hs
   test/fixtures/RefinedTotalityDiverges.hs
   test/fixtures/RefinedTotalityRule.hs
@@ -48,6 +50,7 @@ library
 
   other-modules:
     Dependent.Plugin.Refined.CoreChc
+    Dependent.Plugin.Refined.HelperBounds
     Dependent.Plugin.Refined.Ranking
     Dependent.Plugin.Refined.Smt
     Dependent.Plugin.Refined.TcPlugin
@@ -124,3 +127,29 @@ test-suite dependent-refined-totality-test
     base,
     dependent-refined,
     ghc-bignum,
+
+common checked-ranking-client
+  import: warnings
+  ghc-options:
+    -dynamic-too
+    -fplugin=Dependent.Plugin.Refined
+    -fplugin-opt=Dependent.Plugin.Refined:strict-total
+    -fwrite-totality
+    -fwrite-source-equations
+    -ferase-total-proofs
+
+  build-depends:
+    base,
+    dependent-refined,
+    ghc-bignum,
+
+test-suite dependent-refined-helper-test
+  import: checked-ranking-client
+  ghc-options:
+    -fno-ignore-interface-pragmas
+    -fno-omit-interface-pragmas
+
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test/fixtures
+  main-is: RefinedHelperClient.hs
+  other-modules: RefinedHelperProvider

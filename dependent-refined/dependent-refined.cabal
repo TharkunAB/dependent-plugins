@@ -23,6 +23,7 @@ extra-source-files:
   test/fixtures/RefinedHelperNegative.hs
   test/fixtures/RefinedHelperTypeEquality.hs
   test/fixtures/RefinedMeasureNegative.hs
+  test/fixtures/RefinedStructuralRanking.hs
   test/fixtures/RefinedTotalityDiverges.hs
   test/fixtures/RefinedTotalityRule.hs
   test/totality.sh
@@ -154,3 +155,10 @@ test-suite dependent-refined-helper-test
   hs-source-dirs: test/fixtures
   main-is: RefinedHelperClient.hs
   other-modules: RefinedHelperProvider
+
+test-suite dependent-refined-numeric-test
+  import: checked-ranking-client
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test/fixtures
+  main-is: RefinedNumericClient.hs
+  other-modules: RefinedNumericRanks

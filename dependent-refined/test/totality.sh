@@ -120,3 +120,55 @@ cp "$fixtures"/RefinedMeasureNegative.hs .
 for binding in loopLeft loopRight boundLost helperCall malformedMeasure missingBranch; do
   grep -E "^$binding: (unknown|not total)" measure-negative.log || { cat measure-negative.log; exit 1; }
 done
+
+# Read each source verdict and the named proof call from a source-hidden client.
+compile_ranks() {
+  local provider=$1
+  shift
+  cp "$fixtures/$provider.hs" .
+  "$compiler" "${flags[@]}" -dynamic-too -fwrite-totality -fwrite-source-equations \
+    -ddump-totality -c "$provider.hs" > "$provider.log" 2>&1 || { cat "$provider.log"; exit 1; }
+  for binding in "$@"; do
+    grep -Fx "$binding: $plugin_provenance" "$provider.log" || { cat "$provider.log"; exit 1; }
+  done
+  mv "$provider.hs" "$provider.source"
+}
+
+check_rank_client() {
+  local client=$1 provider=$2 proof=$3
+  shift 3
+  cp "$fixtures/$client.hs" .
+  "$compiler" "${flags[@]}" "${client_flags[@]}" -ferase-total-proofs \
+    -c "$client.hs" -o "$client.o" > "$client.erased" 2>&1 || { cat "$client.erased"; exit 1; }
+  for binding in "$@"; do
+    grep -Fx "$binding: $plugin_provenance" "$client.erased" || { cat "$client.erased"; exit 1; }
+  done
+  if grep -Eq "$provider\\.(\\\$w)?($proof)\\b" "$client.erased"; then cat "$client.erased"; exit 1; fi
+  "$compiler" -v0 -package dependent-refined "$provider.o" "$client.o" -o "$client.check"
+  "./$client.check"
+  "$compiler" "${flags[@]}" "${client_flags[@]}" -fno-erase-total-proofs \
+    -c "$client.hs" -o "$client.o" > "$client.retained" 2>&1 || { cat "$client.retained"; exit 1; }
+  local name
+  for name in ${proof//|/ }; do
+    grep -Eq "$provider\\.(\\\$w)?$name\\b" "$client.retained" || { cat "$client.retained"; exit 1; }
+  done
+}
+
+compile_ranks RefinedStructuralRanking shrinkDefault shrinkList shrinkTree leftSlot rightSlot
+for binding in repeatSlotLeft repeatSlotRight partialPayload; do
+  grep -E "^$binding: (unknown|not total)" RefinedStructuralRanking.log
+done
+
+compile_ranks RefinedNumericRanks intCountdown naturalCountdown primitiveNaturalCountdown \
+  intCountdownProof naturalCountdownProof intProofForThree naturalProofForThree
+for binding in wrapAtMaxBound unguardedNaturalSub negativeNaturalProof; do
+  grep -E "^$binding: (unknown|not total)" RefinedNumericRanks.log
+done
+check_rank_client RefinedNumericClient RefinedNumericRanks 'intProofForThree|naturalProofForThree' importedInt importedNatural
+
+compile_ranks RefinedHelperProvider log2 branching log2Proof proofForFour
+check_rank_client RefinedHelperClient RefinedHelperProvider proofForFour importedLog2
+compile_ranks RefinedHelperNegative usesIdentity
+for binding in needsStrict usesPartial usesAssumed usesRewritten; do
+  grep -E "^$binding: (unknown|not total)" RefinedHelperNegative.log
+done

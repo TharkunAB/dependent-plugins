@@ -7,7 +7,6 @@ import Data.Type.Equality ((:~:) (Refl))
 import GHC.Num.Integer (integerAdd)
 
 data N = Z | S N
-    deriving (Eq, Show)
 
 {-# TOTAL half #-}
 {-# INLINABLE half #-}

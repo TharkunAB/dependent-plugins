@@ -14,10 +14,7 @@ importedLog2 (S n) = S (importedLog2 (half n))
 
 main :: IO ()
 main =
-    case proofForFour of
-        Refl
-            | log2 (S (S (S (S Z)))) == S (S Z)
-            , importedLog2 (S (S (S (S Z)))) == S (S Z)
-            , branching [1, 2, 3, 4] == 7 ->
-                putStrLn "Refined helper bounds passed"
-        _ -> exitFailure
+    let four = S (S (S (S Z)))
+     in case (proofForFour, log2 four, importedLog2 four, branching [1, 2, 3, 4]) of
+            (Refl, S (S Z), S (S Z), 7) -> putStrLn "Refined helper bounds passed"
+            _ -> exitFailure

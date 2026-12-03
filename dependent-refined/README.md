@@ -93,13 +93,35 @@ weighted (Light rest) = weighted rest
 Supply one clause for every constructor. The checker verifies the exact
 constructor fields and proves that each clause is nonnegative when its
 recursive field ranks are nonnegative. It uses constructor equations only
-where the Core code constructs or matches those constructors. It supports
-monomorphic bindings over ordinary lifted datatypes with direct recursive
-fields and boxed `Integer` and `Bool` payloads. For mutually recursive
-bindings, it checks at most 32 scalar or ordered pair candidates using
-argument positions shared by every binding. It has no summaries for
-opaque helpers. Unsupported calls, untrusted rewrite rules, and unproved
-ranks leave the verdict unknown.
+where the Core code constructs or matches those constructors.
+
+Without an explicit measure, a nullary constructor has size zero. Each
+other constructor has size one plus the sizes of its direct recursive
+fields. For example, a list cell adds one for the cell and uses the size
+of its tail. The element type can be polymorphic. A recursive call must
+preserve the type arguments. For mutually recursive functions, the solver
+tries up to 32 rankings. Each uses one argument or an ordered pair, and
+the argument positions can differ between functions.
+
+The numeric checker uses the target platform's signed range for `Int`.
+It models wrapping addition, subtraction and multiplication. It proves
+that a `Natural` subtraction cannot underflow on the path where it occurs,
+including in a base case. The checker recognizes the standard instance
+dictionaries for the supported operators.
+
+For a call through a unary helper, such as `log2 (half n)`, the checker
+can inspect the helper's local definition or an available imported
+unfolding. The helper must already have a total verdict. The checker
+rejects untrusted rewrite rules, verifies descent of the helper's own
+recursive calls, and proves an upper bound on the result size. A total
+helper can return its input unchanged, so strict decrease needs its own
+proof. Unsupported bodies and unproved rankings leave the verdict unknown.
+
+To share a helper's body with another module, mark the helper
+`INLINABLE`. At `-O0`, compile the provider with
+`-fno-omit-interface-pragmas` and the client with
+`-fno-ignore-interface-pragmas`. With `--make`, set these options for the
+component so they also apply when GHC loads its interfaces.
 
 ## Quick Example
 

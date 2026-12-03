@@ -7,6 +7,10 @@
 * Use GHC's totality plugin hook to verify supported self-recursive Integer
   bindings with Z3. Export verified verdicts with plugin provenance so clients
   can use them for strict totality checks and proof erasure.
+* Infer structural ranks for lists and recursive datatypes. Check recursive
+  calls through a helper whose verified definition bounds its result size.
+* Check countdowns over machine `Int` and `Natural`. Account for signed
+  arithmetic overflow and require every `Natural` subtraction to be defined.
 
 ## 0.1.0.0 -- 2026-12-02
 

@@ -105,7 +105,7 @@ main = do
     assertDeferredTypeError "VerdictNotTotal badRec rejected under moral" (case negPartialFun 0 of Refl -> ())
     assertDeferredTypeError "TotalityUnchecked uncheckedInc rejected under strict-total" (case negUncheckedStrict 0 of Refl -> ())
 
-    putStrLn "7. Z3 termination measures & refinement-totality checks (totalityCheckPlugin-ready):"
+    putStrLn "7. Standalone Z3 termination and partiality checks:"
     testTotalityChecks
 
     putStrLn "ALL dependent-refined TESTS PASSED!"

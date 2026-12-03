@@ -17,9 +17,9 @@ Four-layer native Liquid Types plugin built directly on Dependent Haskell:
    unannotated local recursive loops into @liquid-fixpoint@ NNF Horn queries
    solved by @Language.Fixpoint.Horn.Solve@ before code generation.
 
-Standalone termination-measure and refinement-totality analysis is exposed in
-"Dependent.Plugin.Refined.Totality", ready to wire onto GHC's
-@totalityCheckPlugin@ hook.
+The @totalityCheckPlugin@ hook checks arithmetic termination in supported
+self-recursive 'Integer' bindings with Z3. The standalone analysis in
+"Dependent.Plugin.Refined.Totality" also checks partial operations.
 
 Enable with:
 
@@ -30,7 +30,7 @@ Enable with:
 Supported @-fplugin-opt=Dependent.Plugin.Refined:...@ options:
 
 * @moral@ (default): reject @VerdictNotTotal@; accept @VerdictTotal@ and
-  @TotalityUnchecked@.
+  @VerdictUnknown@ and @TotalityUnchecked@.
 * @strict-total@: require @VerdictTotal@ on all imported functions.
 * @allow-assuming@: allow @VerdictTotalAssuming@ under @strict-total@.
 * @bv64@ (default): model fixed-width Haskell 'Int' as @(_ BitVec 64)@.
@@ -58,11 +58,12 @@ import Dependent.Plugin.Refined.Smt (
     parseRefinedPluginOpts,
  )
 import Dependent.Plugin.Refined.TcPlugin (refinedTcPlugin)
+import Dependent.Plugin.Refined.Totality (refinedTotalityCheckPlugin)
 import Dependent.Plugin.Refined.TypeEval (refinedTypeEvalPlugin)
 
 import GHC.Plugins hiding (TcPlugin, (<>))
 
--- | GHC plugin entry point wiring all four refinement verification layers.
+-- | GHC plugin entry point for refinement and totality checks.
 plugin :: Plugin
 plugin =
     defaultPlugin
@@ -73,6 +74,10 @@ plugin =
         , tcPlugin = \rawOpts ->
             case parseRefinedPluginOpts rawOpts of
                 Right opts -> Just (refinedTcPlugin opts)
+                Left _ -> Nothing
+        , totalityCheckPlugin = \rawOpts ->
+            case parseRefinedPluginOpts rawOpts of
+                Right opts -> Just (refinedTotalityCheckPlugin opts)
                 Left _ -> Nothing
         , installCoreToDos = \rawOpts todos ->
             case parseRefinedPluginOpts rawOpts of

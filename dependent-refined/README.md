@@ -37,7 +37,7 @@ four-layer GHC plugin (`Dependent.Plugin.Refined`) and a standalone
      (`-O1`) without `{-@ reflect @-}` pragmas.
    - Checks GHC's `TotalityInfo` (`-fwrite-totality`) before unfolding: functions
      marked `VerdictNotTotal` are always rejected, and `strict-total` rejects
-     unchecked imports.
+     unknown verdicts and unchecked imports.
    - Reports Z3 counterexamples directly in GHC type errors.
 
 4. **Layer 4 — Read-only Core Horn pass (`installCoreToDos`)**
@@ -51,11 +51,17 @@ four-layer GHC plugin (`Dependent.Plugin.Refined`) and a standalone
    - Aborts compilation before code generation when `liquid-fixpoint` refutes
      the safety constraint.
 
-5. **Totality analyzer (`Dependent.Plugin.Refined.Totality`)**
+5. **GHC totality hook and standalone analyzer (`Dependent.Plugin.Refined.Totality`)**
    - Standalone three-way verdict (`RefinedTotal | RefinedNotTotal | RefinedUnknown`)
      verifying numeric/lexicographic ranking measures (`gcd`, `divMod`, `lex`)
-     and refinement-unreachable partial branches, ready to wire onto GHC's
-     `totalityCheckPlugin` hook.
+     and refinement-unreachable partial branches.
+   - GHC's `totalityCheckPlugin` hook checks a single self-recursive Integer
+     binding after GHC reports an unknown verdict. The hook checks saturated
+     tail calls, both arms of Boolean cases, and arithmetic from `GHC.Num.Integer`. Unsupported bindings keep
+     their unknown verdict.
+   - Compile with `-fwrite-totality` to publish a proof as
+     `total (plugin [Dependent.Plugin.Refined])`. Importing modules can use
+     the verdict with `strict-total` and `-ferase-total-proofs`.
 
 ## Quick Example
 
@@ -109,7 +115,7 @@ Pass options with `-fplugin-opt=Dependent.Plugin.Refined:<opt>`:
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `moral` | default | Reject `VerdictNotTotal`; accept `VerdictTotal` and `TotalityUnchecked`. |
+| `moral` | default | Reject `VerdictNotTotal`. Accept `VerdictTotal`, `VerdictUnknown`, and `TotalityUnchecked`. |
 | `strict-total` | off | Require `VerdictTotal` on all imported functions. |
 | `allow-assuming` | off | Accept `VerdictTotalAssuming` under `strict-total`. |
 | `bv64` | default | Encode fixed-width `Int` as `(_ BitVec 64)`. |

@@ -97,7 +97,6 @@ import GHC.Tc.Types (TcGblEnv (..), TcM)
 import GHC.Tc.Types.Constraint (Ct, ctPred)
 import GHC.Tc.Utils.Env (TyThing (AnId), tcLookupGlobal, tcLookupIdMaybe)
 import GHC.Tc.Utils.Monad (tryTcDiscardingErrs)
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..))
 import GHC.Types.Unique (getKey, mkUniqueGrimily)
 
 {- Note [Zero-reflect PLE via SourceTable and exposed Core unfoldings]
@@ -115,7 +114,8 @@ Before unfolding either representation, checkTotalityInfo inspects GHC's
 TotalityInfo on the resolved Id:
   * VerdictNotTotal is always rejected.
   * PolicyStrictTotal rejects TotalityUnchecked on external symbols.
-  * VerdictTotal (and TotalityUnchecked under PolicyMoral) is unfolded up to
+  * VerdictTotal permits unfolding. PolicyMoral also permits unfolding
+    VerdictUnknown and TotalityUnchecked. Unfoldings are used up to
     optPleDepth steps, with quantified defining axioms emitted once per symbol.
 -}
 
@@ -1005,7 +1005,11 @@ parseUImpName s
 -- | Check GHC's 'TotalityInfo' against the active @RefinedPluginOpts@.
 checkTotalityInfo :: RefinedPluginOpts -> Name -> TotalityInfo -> Either String ()
 checkTotalityInfo opts nm = \case
-    TotalityFun VerdictTotal -> Right ()
+    TotalityFun (VerdictTotal _) -> Right ()
+    TotalityFun (VerdictUnknown reason culprit)
+        | optPolicy opts == PolicyStrictTotal ->
+            Left $ showSDocUnsafe (ppr nm <+> text "has no totality proof:" <+> ppr (VerdictUnknown reason culprit))
+        | otherwise -> Right ()
     TotalityFun (VerdictNotTotal reason culprit) ->
         Left $ showSDocUnsafe (ppr nm <+> text "is not total:" <+> ppr (VerdictNotTotal reason culprit))
     TotalityFun (VerdictTotalAssuming ns)

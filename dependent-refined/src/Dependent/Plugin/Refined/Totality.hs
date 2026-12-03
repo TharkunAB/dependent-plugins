@@ -7,8 +7,9 @@ Description : liquid-fixpoint backed termination measure and refinement-totality
 License     : BSD-3-Clause
 Maintainer  : mpg@mpg.is
 
-Standalone Core totality analyzer designed to plug directly into GHC's
-@totalityCheckPlugin@ hook, backed by @liquid-fixpoint@'s SMT solver:
+GHC's @totalityCheckPlugin@ hook uses the arithmetic ranking checker on
+supported Integer bindings. The standalone checker uses @liquid-fixpoint@
+and Z3 for:
 
 1. Well-founded numeric and lexicographic ranking measures for non-structural
    recursion (countdown loops, Euclidean @gcd@, repeated subtraction @divMod@).
@@ -22,6 +23,7 @@ module Dependent.Plugin.Refined.Totality (
 
     -- * Core-level entry point
     checkCoreBindingTotality,
+    refinedTotalityCheckPlugin,
 
     -- * Direct Fixpoint verification entry points
     RecStep (..),
@@ -56,20 +58,26 @@ import Dependent.Plugin.Refined.Translate (
 
 import Language.Fixpoint.Types qualified as F
 
+import GHC.Builtin.Modules (gHC_INTERNAL_NUM_INTEGER)
 import GHC.Core.Predicate (Pred (ClassPred), classifyPredType, isDictId)
+import GHC.Core.Rules.Trust (ruleReach, trustedClosedRule)
+import GHC.Core.TyCo.Compare (eqType)
 import GHC.Plugins hiding (TcPlugin, msg, (<>))
+import GHC.Tc.Gen.SourceTable (sourceRuleOwners, unfoldingTemplateOrDFun)
+import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
 import GHC.Types.Unique (getKey)
+import GHC.Unit.External (ExternalPackageState (eps_rule_base))
 
 {- Note [Three-way totality verdict for totalityCheckPlugin]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 RefinedTotalityResult matches GHC's three-way totality plugin protocol:
 
-  * RefinedTotal reason     -> TotalityPluginTotal "dependent-refined"
-  * RefinedNotTotal details -> TotalityPluginNotTotal "dependent-refined" (text details)
+  * RefinedTotal reason     -> TotalityPluginTotal "Dependent.Plugin.Refined"
+  * RefinedNotTotal details -> TotalityPluginNotTotal "Dependent.Plugin.Refined" (text details)
   * RefinedUnknown reason   -> TotalityPluginUnknown
 -}
 
--- | Three-way totality verification result designed for @totalityCheckPlugin@.
+-- | Result of the standalone arithmetic termination and partiality checks.
 data RefinedTotalityResult
     = -- | Proven total with a human-readable justification.
       RefinedTotal !String
@@ -80,6 +88,152 @@ data RefinedTotalityResult
     | -- | Outside the supported SMT fragment or solver returned @unknown@.
       RefinedUnknown !String
     deriving (Eq, Show)
+
+{- | Run the numeric ranking checker on a supported singleton SCC.
+
+GHC has already checked coverage. Verify the complete Core fragment before
+using the arithmetic translation as a totality certificate. The translation
+also serves the standalone analysis, which can inspect individual expressions.
+-}
+refinedTotalityCheckPlugin :: RefinedPluginOpts -> TotalityCheckPlugin
+refinedTotalityCheckPlugin opts =
+    TotalityCheckPlugin
+        { totalityPluginInit = \_ -> pure ()
+        , totalityPluginCheck = \() ctx bindings -> case bindings of
+            [binding]
+                | tbUserBinding binding
+                , fst (tcc_builtin_reason ctx) `elem` [ReasonNoDecrease, ReasonCallsNotTotal]
+                , let fn = tbId binding
+                      rhs = tbExpr binding
+                      (params, body) = collectBinders rhs
+                , not (null params)
+                , all (\v -> isId v && varType v `eqType` integerTy) params
+                , not (null (exprSomeFreeVarsList (== fn) rhs))
+                , supportedRankingBody fn params (mkVarSet params) body -> do
+                    rewritten <- hasUntrustedRules ctx fn rhs
+                    if rewritten
+                        then pure TotalityPluginUnknown
+                        else do
+                            result <- checkCoreBindingTotality opts fn rhs
+                            pure $ case result of
+                                RefinedTotal _ -> TotalityPluginTotal provenance
+                                RefinedNotTotal reason
+                                    | Just _ <- selfCallArgs fn params body ->
+                                        TotalityPluginNotTotal provenance (text reason)
+                                _ -> TotalityPluginUnknown
+            _ -> pure TotalityPluginUnknown
+        , totalityPluginStop = \() -> pure ()
+        }
+  where
+    provenance = "Dependent.Plugin.Refined"
+
+-- | Check local and imported rules before using standard arithmetic semantics.
+hasUntrustedRules :: TotalityCheckCtx -> Id -> CoreExpr -> IO Bool
+hasUntrustedRules ctx fn rhs = do
+    eps <- hscEPS hscEnv
+    homeRules <-
+        hugRulesBelow
+            hscEnv
+            (homeUnitId (hsc_home_unit hscEnv))
+            (GWIB (moduleName thisModule) NotBoot)
+    strippedHeads <- visibleUnloadedSourceRuleHeads hscEnv False thisModule (tcg_src tcgEnv) orphans
+    let ruleEnv =
+            emptyRuleEnv
+                { re_home_rules = homeRules
+                , re_eps_rules = eps_rule_base eps
+                , re_visible_orphs = orphans
+                }
+        sourceHeads = sourceRuleOwners (tcg_rules tcgEnv) `unionNameSet` strippedHeads
+        rewritten v =
+            idName v `elemNameSet` sourceHeads
+                || any (not . trustedClosedRule (hsc_units hscEnv)) (getRules ruleEnv v)
+        reachable = ruleReach ruleEnv definition isId [fn]
+    pure (any rewritten reachable)
+  where
+    definition v
+        | v == fn = Just rhs
+        | otherwise = unfoldingTemplateOrDFun (realIdUnfolding v)
+
+    hscEnv = tcc_hsc_env ctx
+    tcgEnv = tcc_tcg_env ctx
+    thisModule = tcg_mod tcgEnv
+    orphans = tcVisibleOrphanMods tcgEnv
+
+{- | Check a first-order Integer body, including every arm of a Boolean case.
+See Note [Totality hook arithmetic fragment].
+-}
+supportedRankingBody :: Id -> [Id] -> VarSet -> CoreExpr -> Bool
+supportedRankingBody fn params scope expr
+    | Just args <- selfCallArgs fn params expr = all (arithmeticValue scope) args
+supportedRankingBody fn params scope (Tick _ expr) = supportedRankingBody fn params scope expr
+supportedRankingBody fn params scope (Case scrut _ _ alts) =
+    arithmeticValue scope scrut
+        && case completeBoolAlts alts of
+            Just [Alt _ [] first, Alt _ [] second] ->
+                supportedRankingBody fn params scope first
+                    && supportedRankingBody fn params scope second
+            _ -> False
+supportedRankingBody _ _ scope expr = arithmeticValue scope expr
+
+-- | Recognize a saturated tail call to the current binding.
+selfCallArgs :: Id -> [Id] -> CoreExpr -> Maybe [CoreExpr]
+selfCallArgs fn params (Tick _ expr) = selfCallArgs fn params expr
+selfCallArgs fn params expr
+    | (Var callee, args) <- collectArgs expr
+    , callee == fn
+    , length args == length params
+    , and (zipWith (\arg param -> exprType arg `eqType` varType param) args params) =
+        Just args
+    | otherwise = Nothing
+
+-- | Return the two exhaustive Boolean alternatives, making DEFAULT explicit.
+completeBoolAlts :: [CoreAlt] -> Maybe [CoreAlt]
+completeBoolAlts [Alt DEFAULT [] fallback, alternative@(Alt (DataAlt dc) [] _)]
+    | dc == trueDataCon = Just [Alt (DataAlt falseDataCon) [] fallback, alternative]
+    | dc == falseDataCon = Just [alternative, Alt (DataAlt trueDataCon) [] fallback]
+completeBoolAlts alts@[Alt (DataAlt first) [] _, Alt (DataAlt second) [] _]
+    | [first, second] == [falseDataCon, trueDataCon] = Just alts
+completeBoolAlts _ = Nothing
+
+{- Note [Totality hook arithmetic fragment]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A nominally total result can allow GHC to erase a proof. Keep unsupported
+Core out of the arithmetic translator when using it for this purpose.
+Accept saturated self calls only at the end of a branch. Check every
+Boolean alternative. Admit arithmetic operations by their defining module.
+Class selectors use evidence bindings outside this SCC and are unsupported.
+Check for rewrite rules on the binding and on functions that the simplifier
+can reach through unfoldings and trusted rules.
+
+The ranking checker can find a non-decreasing step without proving
+divergence. Publish its refutation only for an unconditional tail call
+to the same binding with total arguments. Every execution then recurs.
+-}
+
+-- | Validate an Integer expression or terminal constructor.
+arithmeticValue :: VarSet -> CoreExpr -> Bool
+arithmeticValue scope (Tick _ expr) = arithmeticValue scope expr
+arithmeticValue _ (Lit (LitNumber LitNumInt _)) = True
+arithmeticValue scope expr
+    | (Var v, args) <- collectArgs expr = case args of
+        [] | v `elemVarSet` scope -> True
+        [arg]
+            | isDataConWorkId_maybe v == Just integerISDataCon ->
+                arithmeticValue scope arg
+        [a, b]
+            | known gHC_INTERNAL_NUM_INTEGER ["integerAdd", "integerSub", "integerMul", "integerLt", "integerLe", "integerGt", "integerGe"] v ->
+                arithmeticValue scope a && arithmeticValue scope b
+        _
+            | Just dc <- isDataConId_maybe v
+            , dataConSourceArity dc == 0 ->
+                all isTyCoArg args
+        _ -> False
+  where
+    known modl occs v =
+        isGlobalId v
+            && nameModule_maybe (idName v) == Just modl
+            && getOccString v `elem` occs
+arithmeticValue _ _ = False
 
 -- | A single recursive call step under a set of path guards.
 data RecStep = RecStep
@@ -178,7 +332,7 @@ collectRecAndPartial opts fnId arity = go
             Right (concatMap fst parts ++ rB, concatMap snd parts ++ pB)
         Case scrut bndr _ alts -> do
             (rS, pS) <- go env guards scrut
-            altParts <- mapM (goAlt env guards scrut bndr) alts
+            altParts <- mapM (goAlt env guards scrut bndr) (maybe alts id (completeBoolAlts alts))
             Right (rS ++ concatMap fst altParts, pS ++ concatMap snd altParts)
         e@App{} ->
             let (hd, allArgs) = collectArgs e

@@ -1,5 +1,13 @@
 # Revision history for dependent-refined
 
+## 0.2.0.0 -- 2026-12-03
+
+* Read totality provenance and unknown verdicts from GHC's format-84 interfaces.
+  The strict policy requires a proof. The moral policy accepts unknown verdicts.
+* Use GHC's totality plugin hook to verify supported self-recursive Integer
+  bindings with Z3. Export verified verdicts with plugin provenance so clients
+  can use them for strict totality checks and proof erasure.
+
 ## 0.1.0.0 -- 2026-12-02
 
 * Initial prototype: native Liquid Types library (`Dependent.Refined`) and

@@ -1,6 +1,6 @@
 cabal-version: 3.4
 name: dependent-refined
-version: 0.1.0.0
+version: 0.2.0.0
 synopsis: Native Liquid Types library and Z3/Spacer GHC plugin for Dependent Haskell
 description:
   @dependent-refined@ provides a native Liquid Types library ('Dependent.Refined')
@@ -20,6 +20,9 @@ category: Dependent Types, Compiler Plugins
 build-type: Simple
 extra-source-files:
   test/fixtures/NegChcLoop.hs
+  test/fixtures/RefinedTotalityDiverges.hs
+  test/fixtures/RefinedTotalityRule.hs
+  test/totality.sh
 
 extra-doc-files:
   CHANGELOG.md
@@ -80,4 +83,24 @@ test-suite dependent-refined-test
   build-depends:
     base,
     dependent-refined,
+    ghc-bignum,
     liquid-fixpoint,
+
+test-suite dependent-refined-totality-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test/fixtures
+  main-is: RefinedTotalityClient.hs
+  other-modules: RefinedTotalityProvider
+  ghc-options:
+    -dynamic-too
+    -fplugin=Dependent.Plugin.Refined
+    -fplugin-opt=Dependent.Plugin.Refined:strict-total
+    -fwrite-totality
+    -fwrite-source-equations
+    -ferase-total-proofs
+
+  build-depends:
+    base,
+    dependent-refined,
+    ghc-bignum,

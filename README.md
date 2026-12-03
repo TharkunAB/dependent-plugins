@@ -1,6 +1,6 @@
 # dependent-plugins
 
-This repository hosts the typechecker, type-evaluation, and hole-fit plugin monorepo for Dependent Haskell (`TharkunAB/dependent-ghc`), organized as seven top-level Cabal packages:
+This repository hosts typechecker, type-evaluation, hole-fit, and Core plugins for Dependent Haskell (`TharkunAB/dependent-ghc`), organized as eight top-level Cabal packages:
 
 - **`dependent-obs-eq`** (`dependent-obs-eq/`): observational-equivalence and counterexample-refutation typechecker plugin (`Dependent.Plugin.ObsEq`) and combinator library (`Dependent.ObsEq`). It discharges algebraic consequences of Given equalities via Knuth-Bendix completion, refutes false stuck equalities with shrunk counterexamples, evaluates strong three-valued Kleene approximations over total and partial inputs, and discharges explicit observational-equivalence witnesses.
 - **`dependent-refined`** (`dependent-refined/`): native Liquid Types library (`Dependent.Refined`) and four-layer GHC plugin (`Dependent.Plugin.Refined`, with a `totalityCheckPlugin` hook for self-recursive `Integer` functions in the supported arithmetic fragment) built directly on `-XDependentTypes`, GHC's `SourceTable` and `TotalityInfo` metadata, and `liquid-fixpoint` over Z3 — with zero `liquidhaskell-boot` dependency. It combines native `Refined` / `(:|)` types and implicit `Valid` constraints, a pure `typeEvalPlugin` predicate algebra, a `tcPlugin` with honest 64-bit `BitVec Size64` `Int` modeling and zero-`reflect` `SourceTable`/Core-unfolding PLE, and a read-only `installCoreToDos` Horn pass (`Language.Fixpoint.Horn.Solve`) that infers inductive invariants for unannotated local recursive loops.
@@ -9,6 +9,7 @@ This repository hosts the typechecker, type-evaluation, and hole-fit plugin mono
 - **`dependent-ott`** (`dependent-ott/`): *(vibecoded experiment)* reflection-free Observational Type Theory (OTT) equality library (`Dependent.OTT`) and GHC `typeEvalPlugin` + `tcPlugin` (`Dependent.Plugin.OTT`). It explores how far `typeEvalPlugin` and `tcPlugin` can approximate OTT in Dependent Haskell: poly-kinded infix `(:~=:)`, definitional `funext`, `ObsIso`, structural term coercions, `HEq`, `typeEvalPlugin` reduction for user ADTs, `ObsEqRep Type`, and canonical-ground/structural `Coe`, plus `ObsProp` proof irrelevance and deep-forcing explicit `Representational` eliminators under the POPL 2006 moral contract.
 - **`dependent-xtt`** (`dependent-xtt/`): *(vibecoded experiment)* reflection-free Exact Type Theory (XTT) path library (`Dependent.XTT`) and GHC `typeEvalPlugin` + `tcPlugin` (`Dependent.Plugin.XTT`). It explores how far `typeEvalPlugin` and `tcPlugin` can approximate XTT in Dependent Haskell: modeled interval `I`, syntactic type lines (`EvalLine`), poly-kinded infix `(:~>:)` and `PathP` with definitional `funExtPath`, structural line coercions, `typeEvalPlugin` evaluation of `PathAt`, `PathPAt`, and `CoeI`, plus boundary-sensitive exactness / UIP and explicit `Representational` eliminators under the POPL 2006 moral contract.
 - **`dependent-proof-search`** (`dependent-proof-search/`): bounded backward-chaining proof-search hole-fit plugin (`Dependent.Plugin.ProofSearch`). It synthesizes multi-step proofs and suggests congruence and transitivity subgoal refinements over in-scope bindings, GADT constructors, and `foreach` lemmas via GHC's `HoleFitPlugin` interface (`tcCheckHoleFit`, `withoutUnification`, and `tcRewriteFamilyAxioms`).
+- **`dependent-productivity`** (`dependent-productivity/`): Core plugin (`Dependent.Plugin.Productivity`) for local productivity checks on closed streams with lazy tails and Boolean heads. It checks finite spine observations and can also check that each observed head evaluates to a Boolean value.
 
 ## Packages and modules
 
@@ -21,8 +22,9 @@ This repository hosts the typechecker, type-evaluation, and hole-fit plugin mono
 | `dependent-ott` | `Dependent.OTT`, `Dependent.Plugin.OTT` |
 | `dependent-xtt` | `Dependent.XTT`, `Dependent.Plugin.XTT` |
 | `dependent-proof-search` | `Dependent.Plugin.ProofSearch` |
+| `dependent-productivity` | `Dependent.Plugin.Productivity` |
 
-See each package's README for a primer and examples: [`dependent-obs-eq`](dependent-obs-eq/README.md), [`dependent-refined`](dependent-refined/README.md), [`dependent-liquid-haskell-plugin`](dependent-liquid-haskell-plugin/README.md), [`dependent-eqsat`](dependent-eqsat/README.md), [`dependent-ott`](dependent-ott/README.md), [`dependent-xtt`](dependent-xtt/README.md), and [`dependent-proof-search`](dependent-proof-search/README.md).
+See each package's README for a primer and examples: [`dependent-obs-eq`](dependent-obs-eq/README.md), [`dependent-refined`](dependent-refined/README.md), [`dependent-liquid-haskell-plugin`](dependent-liquid-haskell-plugin/README.md), [`dependent-eqsat`](dependent-eqsat/README.md), [`dependent-ott`](dependent-ott/README.md), [`dependent-xtt`](dependent-xtt/README.md), [`dependent-proof-search`](dependent-proof-search/README.md), and [`dependent-productivity`](dependent-productivity/README.md).
 
 ## Building and testing
 

@@ -1,0 +1,54 @@
+cabal-version: 3.4
+name: dependent-productivity
+version: 0.1.0.0
+synopsis: Check finite observations of guarded lazy streams
+description:
+  A Core plugin for the Dependent Haskell GHC fork. It checks local closed
+  stream producers that use a lazy constructor with a Boolean head and a
+  recursive tail. Requests can check the spine or also check each head.
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Compiler Plugins
+build-type: Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+extra-source-files:
+  test/GuardedProductivity.hs
+  test/GuardedProductivityName.hs
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-productivity
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules: Dependent.Plugin.Productivity
+  build-depends:
+    base >=4.23 && <5,
+    ghc >=10.1 && <10.3,
+
+test-suite dependent-productivity-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  build-depends:
+    base,
+    dependent-productivity,
+    directory,
+    filepath,
+    process,

@@ -5,6 +5,7 @@ packages:
   dependent-ott
   dependent-xtt
   dependent-proof-search
+  dependent-productivity
   dependent-refined
 
 -- Temporary git source for cfta:egraph (Data.CFTA.EGraph.Proof and

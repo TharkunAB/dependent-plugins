@@ -2,7 +2,7 @@ module Main (main) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
-import Data.List (find, isInfixOf, isPrefixOf)
+import Data.List (find, isInfixOf, isPrefixOf, isSuffixOf, stripPrefix)
 import Data.Maybe (fromMaybe)
 import System.Directory (
     createDirectory,
@@ -51,13 +51,13 @@ main = do
             require "STG retains the proof call" (any ("GuardedProductivity.prove " `isInfixOf`) proofBody) stg
             (ifaceCode, iface, ifaceErr) <- run ["--show-iface", optDir </> fixture ++ ".hi"]
             require "read provider interface" (ifaceCode == ExitSuccess) ifaceErr
-            let expectVerdict name prefix =
-                    require ("totality of " ++ name) (maybe False (isPrefixOf ("  Totality: " ++ prefix)) (verdict name iface)) iface
-            expectVerdict "ones" "unknown (no-decrease ones)"
-            expectVerdict "eliminate" "total"
-            expectVerdict "emptyWitness" "unknown"
-            expectVerdict "prove" "total"
-            expectVerdict "useProof" "unknown (calls-not-total ones)"
+            let expectVerdict name test =
+                    require ("totality of " ++ name) (maybe False test (verdict name iface)) iface
+            expectVerdict "ones" (== "unknown (no-decrease ones)")
+            expectVerdict "eliminate" (== "total")
+            expectVerdict "emptyWitness" (\v -> v == "unknown" || ("unknown (" `isPrefixOf` v && ")" `isSuffixOf` v))
+            expectVerdict "prove" (== "total")
+            expectVerdict "useProof" (== "unknown (calls-not-total ones)")
             forM_ ["whole:badHead", "spine:aliasCycle", "spine:strictTail", "spine:newtypeLoop", "spine:seqLoop", "spine:destructorLoop"] $ \request ->
                 expectRejection fixture request [] ("Productivity could not be checked for " ++ request ++ ":")
             expectRejection fixture "whole:ones" ["-fno-code"] "Productivity checking requires object code generation"
@@ -72,7 +72,10 @@ main = do
 
 -- | Read the totality entry beneath one declaration.
 verdict :: String -> String -> Maybe String
-verdict name = find (isPrefixOf "  Totality: ") . takeWhile (isPrefixOf " ") . drop 1 . dropWhile (not . isPrefixOf ("  " ++ name ++ " ::")) . lines
+verdict name iface = find (isPrefixOf prefix) body >>= stripPrefix prefix
+  where
+    prefix = "  Totality: "
+    body = takeWhile (isPrefixOf " ") (drop 1 (dropWhile (not . isPrefixOf ("  " ++ name ++ " ::")) (lines iface)))
 
 -- | Locate the package database relative to Cabal's build output.
 findPackageDb :: FilePath -> FilePath -> IO FilePath

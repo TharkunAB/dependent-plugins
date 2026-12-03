@@ -55,13 +55,51 @@ four-layer GHC plugin (`Dependent.Plugin.Refined`) and a standalone
    - Standalone three-way verdict (`RefinedTotal | RefinedNotTotal | RefinedUnknown`)
      verifying numeric/lexicographic ranking measures (`gcd`, `divMod`, `lex`)
      and refinement-unreachable partial branches.
-   - GHC's `totalityCheckPlugin` hook checks a single self-recursive Integer
-     binding after GHC reports an unknown verdict. The hook checks saturated
-     tail calls, both arms of Boolean cases, and arithmetic from `GHC.Num.Integer`. Unsupported bindings keep
-     their unknown verdict.
+   - GHC's `totalityCheckPlugin` hook checks supported recursive bindings
+     after GHC reports an unknown verdict. It checks every recursive call
+     for a decreasing nonnegative rank. A rank can use `Integer` arguments,
+     checked constructor measures, or an ordered pair of these ranks.
+     The hook checks non-tail and mutual calls in the supported fragment.
    - Compile with `-fwrite-totality` to publish a proof as
      `total (plugin [Dependent.Plugin.Refined])`. Importing modules can use
      the verdict with `strict-total` and `-ferase-total-proofs`.
+
+## Constructor measures
+
+Use a `measure=` option to assign a rank to each finite total argument of
+an algebraic datatype. Each constructor clause gives a constant and a
+coefficient for each direct recursive field it uses. Field indices start
+at zero. The following measure gives `Heavy rest` a larger rank than
+`Light rest` for every finite total `rest`.
+
+```haskell
+{-# LANGUAGE DependentTypes #-}
+{-# OPTIONS_GHC -fplugin=Dependent.Plugin.Refined #-}
+{-# OPTIONS_GHC -fplugin-opt=Dependent.Plugin.Refined:measure=Fuel/Done:0/Heavy:2+1@0/Light:1+1@0 #-}
+
+module Weighted (Fuel (..), weighted) where
+
+import GHC.Num.Integer (integerAdd)
+
+data Fuel = Done | Heavy Fuel | Light Fuel
+
+{-# TOTAL weighted #-}
+weighted :: Fuel -> Integer
+weighted Done = 0
+weighted (Heavy rest) = integerAdd 1 (weighted (Light rest))
+weighted (Light rest) = weighted rest
+```
+
+Supply one clause for every constructor. The checker verifies the exact
+constructor fields and proves that each clause is nonnegative when its
+recursive field ranks are nonnegative. It uses constructor equations only
+where the Core code constructs or matches those constructors. It supports
+monomorphic bindings over ordinary lifted datatypes with direct recursive
+fields and boxed `Integer` and `Bool` payloads. For mutually recursive
+bindings, it checks at most 32 scalar or ordered pair candidates using
+argument positions shared by every binding. It has no summaries for
+opaque helpers. Unsupported calls, untrusted rewrite rules, and unproved
+ranks leave the verdict unknown.
 
 ## Quick Example
 
@@ -121,6 +159,7 @@ Pass options with `-fplugin-opt=Dependent.Plugin.Refined:<opt>`:
 | `bv64` | default | Encode fixed-width `Int` as `(_ BitVec 64)`. |
 | `int-unbounded` | off | Encode `Int` as unbounded SMT `Int`. |
 | `ple-depth=N` | `3` | Bounded PLE unfolding fuel. |
+| `measure=Type/Constructor:constant+coefficient@field/...` | none | Check an affine rank on the constructors of one datatype. |
 | `timeout=N` | `5` | Per-query Z3 timeout in seconds. |
 | `z3=PATH` | auto | Explicit Z3 binary path (otherwise checks `Z3_PATH`, `PATH`, `$HOME/.local/bin/z3`). |
 | `trace` | off | Print SMT/CHC queries and Spacer-inferred invariants to `stderr`. |

@@ -20,6 +20,7 @@ category: Dependent Types, Compiler Plugins
 build-type: Simple
 extra-source-files:
   test/fixtures/NegChcLoop.hs
+  test/fixtures/RefinedMeasureNegative.hs
   test/fixtures/RefinedTotalityDiverges.hs
   test/fixtures/RefinedTotalityRule.hs
   test/totality.sh
@@ -47,6 +48,7 @@ library
 
   other-modules:
     Dependent.Plugin.Refined.CoreChc
+    Dependent.Plugin.Refined.Ranking
     Dependent.Plugin.Refined.Smt
     Dependent.Plugin.Refined.TcPlugin
     Dependent.Plugin.Refined.Translate
@@ -85,6 +87,24 @@ test-suite dependent-refined-test
     dependent-refined,
     ghc-bignum,
     liquid-fixpoint,
+
+test-suite dependent-refined-measure-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test/fixtures
+  main-is: RefinedMeasureClient.hs
+  other-modules: RefinedMeasureProvider
+  ghc-options:
+    -dynamic-too
+    -fplugin=Dependent.Plugin.Refined
+    -fplugin-opt=Dependent.Plugin.Refined:strict-total
+    -fwrite-totality
+    -ferase-total-proofs
+
+  build-depends:
+    base,
+    dependent-refined,
+    ghc-bignum,
 
 test-suite dependent-refined-totality-test
   import: warnings

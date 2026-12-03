@@ -7,9 +7,9 @@ Description : liquid-fixpoint backed termination measure and refinement-totality
 License     : BSD-3-Clause
 Maintainer  : mpg@mpg.is
 
-GHC's @totalityCheckPlugin@ hook uses the arithmetic ranking checker on
-supported Integer bindings. The standalone checker uses @liquid-fixpoint@
-and Z3 for:
+GHC's @totalityCheckPlugin@ hook checks rankings for supported Integer
+and algebraic datatype bindings. The standalone checker uses
+@liquid-fixpoint@ and Z3 for:
 
 1. Well-founded numeric and lexicographic ranking measures for non-structural
    recursion (countdown loops, Euclidean @gcd@, repeated subtraction @divMod@).
@@ -35,6 +35,7 @@ import Data.List (intercalate)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 
+import Dependent.Plugin.Refined.Ranking (proveRankingScc)
 import Dependent.Plugin.Refined.Smt (
     RefinedPluginOpts (..),
     SmtResult (..),
@@ -89,7 +90,7 @@ data RefinedTotalityResult
       RefinedUnknown !String
     deriving (Eq, Show)
 
-{- | Run the numeric ranking checker on a supported singleton SCC.
+{- | Run the ranking checkers on a supported recursive SCC.
 
 GHC has already checked coverage. Verify the complete Core fragment before
 using the arithmetic translation as a totality certificate. The translation
@@ -102,7 +103,7 @@ refinedTotalityCheckPlugin opts =
         , totalityPluginCheck = \() ctx bindings -> case bindings of
             [binding]
                 | tbUserBinding binding
-                , fst (tcc_builtin_reason ctx) `elem` [ReasonNoDecrease, ReasonCallsNotTotal]
+                , eligible ctx
                 , let fn = tbId binding
                       rhs = tbExpr binding
                       (params, body) = collectBinders rhs
@@ -121,11 +122,18 @@ refinedTotalityCheckPlugin opts =
                                     | Just _ <- selfCallArgs fn params body ->
                                         TotalityPluginNotTotal provenance (text reason)
                                 _ -> TotalityPluginUnknown
-            _ -> pure TotalityPluginUnknown
+            _ | eligible ctx -> do
+                let rulesSafe = not <$> anyM (\b -> hasUntrustedRules ctx (tbId b) (tbExpr b)) bindings
+                proved <- proveRankingScc opts rulesSafe bindings
+                pure (if proved then TotalityPluginTotal provenance else TotalityPluginUnknown)
+              | otherwise -> pure TotalityPluginUnknown
         , totalityPluginStop = \() -> pure ()
         }
   where
     provenance = "Dependent.Plugin.Refined"
+    eligible ctx = fst (tcc_builtin_reason ctx) `elem` [ReasonNoDecrease, ReasonCallsNotTotal, ReasonTooManyGraphs]
+    anyM _ [] = pure False
+    anyM f (x : xs) = f x >>= \ok -> if ok then pure True else anyM f xs
 
 -- | Check local and imported rules before using standard arithmetic semantics.
 hasUntrustedRules :: TotalityCheckCtx -> Id -> CoreExpr -> IO Bool

@@ -18,6 +18,8 @@ module Dependent.Plugin.Refined.Smt (
     TotalityPolicy (..),
     IntMode (..),
     RefinedPluginOpts (..),
+    MeasureSpec (..),
+    MeasureClause (..),
     defaultRefinedPluginOpts,
     parseRefinedPluginOpts,
     ensureZ3OnPath,
@@ -88,6 +90,14 @@ data IntMode
       IntUnbounded
     deriving (Eq, Show)
 
+-- | An affine constructor measure for a named algebraic datatype.
+data MeasureSpec = MeasureSpec !String ![MeasureClause]
+    deriving (Eq, Show)
+
+-- | Constructor name, constant, and coefficients on recursive field positions.
+data MeasureClause = MeasureClause !String !Integer ![(Int, Integer)]
+    deriving (Eq, Show)
+
 -- | Parsed options for "Dependent.Plugin.Refined".
 data RefinedPluginOpts = RefinedPluginOpts
     { optPolicy :: !TotalityPolicy
@@ -97,6 +107,7 @@ data RefinedPluginOpts = RefinedPluginOpts
     , optTimeoutSec :: !Int
     , optTrace :: !Bool
     , optZ3Path :: !(Maybe FilePath)
+    , optMeasures :: ![MeasureSpec]
     }
     deriving (Eq, Show)
 
@@ -113,6 +124,7 @@ defaultRefinedPluginOpts =
         , optTimeoutSec = 5
         , optTrace = False
         , optZ3Path = Nothing
+        , optMeasures = []
         }
 
 -- | Parse @-fplugin-opt=Dependent.Plugin.Refined:...@ flags.
@@ -145,11 +157,38 @@ parseRefinedPluginOpts rawOpts =
             | Just rest <- stripPrefix "z3=" tok
             , not (null rest) ->
                 Right o{optZ3Path = Just rest}
+            | Just rest <- stripPrefix "measure=" tok ->
+                case parseMeasure rest of
+                    Just spec -> Right o{optMeasures = optMeasures o ++ [spec]}
+                    Nothing -> Left ("Invalid Refined measure " ++ show rest ++ ". Use Type/Constructor:constant+coefficient@field, with fields numbered from zero.")
             | otherwise ->
                 Left ("Unknown Dependent.Plugin.Refined option: " ++ tok)
     stripPrefix p s
         | p `isPrefixOf` s = Just (drop (length p) s)
         | otherwise = Nothing
+
+-- | Parse constructor clauses with zero-based field projections.
+parseMeasure :: String -> Maybe MeasureSpec
+parseMeasure input = case pieces '/' input of
+    name : first : rest | not (null name) ->
+        MeasureSpec name <$> traverse clause (first : rest)
+    _ -> Nothing
+  where
+    pieces sep xs = case break (== sep) xs of
+        (part, []) -> [part]
+        (part, _ : rest) -> part : pieces sep rest
+    clause xs = case break (== ':') (reverse xs) of
+        (rhs, ':' : con) | not (null con), constant : projections <- pieces '+' (reverse rhs) ->
+            MeasureClause (reverse con) <$> readMaybe constant <*> traverse term projections
+        _ -> Nothing
+    term s = case break (== '@') s of
+        (coeff, '@' : field) -> do
+            i <- readMaybe field
+            n <- readMaybe coeff
+            if i >= 0 && i <= toInteger (maxBound :: Int)
+                then Just (fromInteger i, n)
+                else Nothing
+        _ -> Nothing
 
 {- | Ensure @z3@ is discoverable on @PATH@ for @liquid-fixpoint@ by checking
 'optZ3Path', @Z3_PATH@, @PATH@, and @$HOME/.local/bin/z3@.

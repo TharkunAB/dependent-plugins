@@ -71,6 +71,52 @@ fi
 grep -F 'has no totality proof' unknown-strict.log || { cat unknown-strict.log; exit 1; }
 
 cp "$fixtures"/RefinedTotalityRule.hs .
-"$compiler" "${flags[@]}" -fwrite-totality -ddump-totality -fenable-rewrite-rules \
+"$compiler" "${flags[@]}" -fwrite-totality -ddump-totality -ddump-rule-firings -fenable-rewrite-rules \
   -c RefinedTotalityRule.hs > rule.log 2>&1 || { cat rule.log; exit 1; }
 grep -E '^rewritten: unknown' rule.log
+grep -E '^rewrittenMeasure: unknown' rule.log
+if [[ $optimization == -O2 ]]; then
+  grep -F 'Rule fired: reverse countdown' rule.log || { cat rule.log; exit 1; }
+fi
+
+sed '/^{-# RULES /d' "$fixtures"/RefinedTotalityRule.hs > RefinedTotalityRule.hs
+"$compiler" "${flags[@]}" -ddump-totality -fenable-rewrite-rules \
+  -c RefinedTotalityRule.hs > no-rule.log 2>&1 || { cat no-rule.log; exit 1; }
+grep -Fx "rewrittenMeasure: $plugin_provenance" no-rule.log || { cat no-rule.log; exit 1; }
+
+cp "$fixtures"/RefinedMeasureProvider.hs .
+"$compiler" "${flags[@]}" -fwrite-totality -ddump-totality \
+  -c RefinedMeasureProvider.hs > measure.totality 2>&1 || { cat measure.totality; exit 1; }
+for binding in weighted lexicographic left right forks measureProof proofForFuel; do
+  grep -Fx "$binding: $plugin_provenance" measure.totality
+done
+"$compiler" --show-iface RefinedMeasureProvider.hi > measure.iface
+test "$(grep -Fc "Totality: $plugin_provenance" measure.iface)" -ge 5
+mv RefinedMeasureProvider.hs measure.source
+
+cp "$fixtures"/RefinedMeasureClient.hs .
+"$compiler" "${flags[@]}" "${client_flags[@]}" -ferase-total-proofs \
+  -c RefinedMeasureClient.hs -o MeasureClient.o > measure-erased.dump 2>&1 || { cat measure-erased.dump; exit 1; }
+grep -Fx "crossModule: $plugin_provenance" measure-erased.dump
+if grep -Eq 'RefinedMeasureProvider\.(\$w)?proofForFuel' measure-erased.dump; then
+  cat measure-erased.dump
+  exit 1
+fi
+"$compiler" -v0 -package dependent-refined RefinedMeasureProvider.o MeasureClient.o -o test-measure
+./test-measure
+
+"$compiler" "${flags[@]}" "${client_flags[@]}" -fno-erase-total-proofs \
+  -c RefinedMeasureClient.hs -o MeasureClient.o > measure-retained.dump 2>&1 || { cat measure-retained.dump; exit 1; }
+grep -E 'RefinedMeasureProvider\.(\$w)?proofForFuel' measure-retained.dump || {
+  cat measure-retained.dump
+  exit 1
+}
+
+cp "$fixtures"/RefinedMeasureNegative.hs .
+"$compiler" "${flags[@]}" -fwrite-totality -ddump-totality \
+  -fplugin-opt=Dependent.Plugin.Refined:measure=Fuel/Done:0/Heavy:2+1@0/Light:1+1@0 \
+  -fplugin-opt=Dependent.Plugin.Refined:measure=Invalid/Seed:0/Extend:-1+1@0 \
+  -c RefinedMeasureNegative.hs > measure-negative.log 2>&1 || { cat measure-negative.log; exit 1; }
+for binding in loopLeft loopRight boundLost helperCall malformedMeasure missingBranch; do
+  grep -E "^$binding: (unknown|not total)" measure-negative.log || { cat measure-negative.log; exit 1; }
+done

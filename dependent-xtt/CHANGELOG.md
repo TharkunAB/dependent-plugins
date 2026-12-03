@@ -1,5 +1,11 @@
 # Revision history for dependent-xtt
 
+## 0.2.2.0 -- 2026-12-03
+
+* Support GHC interface version 84. Accept totality proofs from GHC and its
+  totality plugins. Reject unknown verdicts under `strict-total` and accept
+  them under `moral`, which continues to reject `VerdictNotTotal`.
+
 ## 0.2.1.0 -- 2026-12-02
 
 * Add recursive structural path forcing (`forcePath`) and call it inside

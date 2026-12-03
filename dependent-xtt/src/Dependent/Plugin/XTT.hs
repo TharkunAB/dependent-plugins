@@ -36,10 +36,10 @@ constraint solver.
 
 Before emitting any rewrite, exactness coercion, or term-level eliminator,
 both the @typeEvalPlugin@ and the @tcPlugin@ inspect GHC totality metadata
-('GHC.Types.Totality.TotalityInfo') on every function symbol referenced in the
-involved terms. Functions with 'VerdictNotTotal' are always rejected. Under
-@-fplugin-opt=Dependent.Plugin.XTT:strict-total@, every imported function
-symbol must carry 'VerdictTotal'.
+('TotalityInfo') on every function symbol referenced in the
+involved terms. Both policies reject 'VerdictNotTotal'. The @moral@ policy
+accepts 'VerdictUnknown'. Under @-fplugin-opt=Dependent.Plugin.XTT:strict-total@,
+each imported function needs a totality proof, so 'VerdictUnknown' is rejected.
 -}
 module Dependent.Plugin.XTT (
     -- * GHC plugin entry point
@@ -86,7 +86,6 @@ import GHC.Tc.Types.Evidence (EvBindsVar, EvTerm (..), evCoercion)
 import GHC.Tc.Utils.Env (TyThing (AConLike, ATyCon, AnId), tcLookupGlobal, tcLookupIdMaybe)
 import GHC.Tc.Utils.Monad (getGblEnv, tryTcDiscardingErrs)
 import GHC.Types.Name.Cache (NameCache (nsNames), lookupOrigNameCache)
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..))
 import GHC.Unit.Finder qualified as Finder
 
 {- Note [XTT plugin architecture]
@@ -115,7 +114,7 @@ typeEvalPlugin) or totalityInfo (in tcPlugin).
 
 -- | Totality enforcement mode for the POPL 2006 moral reasoning gate.
 data TotalityPolicy
-    = -- | Reject 'VerdictNotTotal'; accept 'VerdictTotal' and 'TotalityUnchecked'.
+    = -- | Reject 'VerdictNotTotal'. Accept 'VerdictUnknown' and unchecked functions.
       PolicyMoral
     | {- | Require 'VerdictTotal' on every imported function symbol in reduced
       or transported terms.
@@ -835,7 +834,7 @@ checkTypeTotalityTc opts ty0 = unsafeTcPluginTcM $ do
 
 checkTotalityInfo :: XttPluginOpts -> Name -> TotalityInfo -> Either String ()
 checkTotalityInfo opts nm = \case
-    TotalityFun VerdictTotal -> Right ()
+    TotalityFun (VerdictTotal _) -> Right ()
     TotalityFun (VerdictNotTotal reason culprit) ->
         Left
             ( showSDocUnsafe
@@ -844,6 +843,16 @@ checkTotalityInfo opts nm = \case
                     <+> ppr (VerdictNotTotal reason culprit)
                 )
             )
+    TotalityFun (verdict@VerdictUnknown{})
+        | optPolicy opts == PolicyStrictTotal ->
+            Left
+                ( showSDocUnsafe
+                    ( ppr nm
+                        <+> text "has no recorded VerdictTotal under strict-total policy:"
+                        <+> ppr verdict
+                    )
+                )
+        | otherwise -> Right ()
     TotalityFun (VerdictTotalAssuming ns)
         | optAllowAssuming opts -> Right ()
         | optPolicy opts == PolicyStrictTotal ->

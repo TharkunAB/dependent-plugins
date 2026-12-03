@@ -113,16 +113,17 @@ Haskell permits non-termination and strictness observation (`seq undefined ()` v
 - They abstract over `seq` observation of `undefined` versus `\x -> undefined`.
 - Both the `typeEvalPlugin` (`tec_lookup_totality`) and the `tcPlugin` (`totalityInfo`) check GHC totality metadata (`GHC.Types.Totality`) on every function referenced in reduced or transported terms before discharging any rewrite, exactness coercion, or term-level eliminator:
   - Functions with `VerdictNotTotal` are always rejected.
-  - Under the default `moral` policy, `VerdictTotal` and `TotalityUnchecked` (allowing standard `Prelude` functions like `not`, `(.)`, and `id`) are accepted.
-  - Under `-fplugin-opt=Dependent.Plugin.XTT:strict-total`, every imported function referenced in a reduced or transported term must carry `VerdictTotal` (compile defining modules with `-fwrite-totality`, or use the certified combinators re-exported from `Dependent.XTT`).
+  - Both policies accept `VerdictTotal` with a proof from GHC or a totality plugin.
+  - The default `moral` policy also accepts `VerdictUnknown` and `TotalityUnchecked`, which carry no totality proof. This permits unchecked `Prelude` functions such as `not`, `(.)`, and `id`.
+  - Under `-fplugin-opt=Dependent.Plugin.XTT:strict-total`, every imported function referenced in a reduced or transported term must carry `VerdictTotal`. This policy rejects `VerdictUnknown`. Compile defining modules with `-fwrite-totality`, or use the certified combinators re-exported from `Dependent.XTT`.
 - Term-level eliminators (`substPath`, `substPathSym`, `castPath`, `coeEndpoints`) force the path witness to WHNF before casting, so passing a divergent fake path diverges rather than coercing silently.
 
 ## Plugin options
 
 Pass options with `-fplugin-opt=Dependent.Plugin.XTT:<opt>`:
 
-- `moral` (default): reject `VerdictNotTotal` functions; accept `VerdictTotal` and `TotalityUnchecked`.
-- `strict-total`: require `VerdictTotal` on all imported function symbols in reduced or transported terms.
+- `moral` (default) accepts `VerdictTotal`, `VerdictUnknown`, and `TotalityUnchecked` and rejects `VerdictNotTotal`.
+- `strict-total` requires `VerdictTotal` on imported function symbols in reduced or transported terms.
 - `allow-assuming`: permit `VerdictTotalAssuming` (functions relying on `TERMINATING` pragmas).
 - `trace`: print `typeEvalPlugin` rewrites, totality checks, and discharged constraints to `stderr`.
 

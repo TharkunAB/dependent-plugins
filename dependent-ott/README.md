@@ -6,6 +6,8 @@
 
 It is inspired by Altenkirch, McBride, and Swierstra (*Observational Equality, Now!*, PLPV 2007) and Pujet and Tabareau (*Observational Equality: Now for Good*, POPL 2022), implemented via GHC's `typeEvalPlugin` and `tcPlugin` hooks.
 
+Version `0.2.2.0` uses the totality API in Dependent GHC `17a91696fa` (interface format 84).
+
 ## Where this diverges from real OTT (`TT^obs`)
 
 GHC Core is System FC, not a dedicated OTT kernel. Keep these concrete divergences in mind:
@@ -84,17 +86,17 @@ Haskell permits non-termination and strictness observation (`seq undefined ()` v
 - It abstracts over `seq` observation of `undefined` versus `\x -> undefined`.
 - Both the `typeEvalPlugin` (`tec_lookup_totality`) and the `tcPlugin` (`totalityInfo`) check GHC totality metadata (`GHC.Types.Totality`) on every function referenced in reduced or transported terms before emitting a `UnivCo (PluginProv "dependent-ott-...")` coercion:
   - Functions with `VerdictNotTotal` are always rejected.
-  - Under the default `moral` policy, `VerdictTotal` and `TotalityUnchecked` (allowing standard `Prelude` functions like `not`, `(.)`, and `id`) are accepted.
-  - Under `-fplugin-opt=Dependent.Plugin.OTT:strict-total`, every imported function referenced in a reduced or transported term must carry `VerdictTotal` (compile defining modules with `-fwrite-totality`, or use the certified combinators re-exported from `Dependent.OTT`).
+  - The default `moral` policy accepts `VerdictTotal`, `VerdictUnknown`, and `TotalityUnchecked`. `VerdictUnknown` means GHC could not verify totality. This policy allows standard `Prelude` functions such as `not`, `(.)`, and `id`.
+  - `-fplugin-opt=Dependent.Plugin.OTT:strict-total` rejects `VerdictUnknown` and requires `VerdictTotal` for imported functions in reduced or transported terms. Compile defining modules with `-fwrite-totality`, or use the certified combinators re-exported from `Dependent.OTT`.
 - Term-level eliminators (`coe`, `substObs`, `substObsSym`) force the proof argument to WHNF before casting, so passing a divergent fake proof of an uninhabited equality (`'True :~=: 'False`) diverges rather than coercing silently.
 
 ## Plugin options
 
 Pass options with `-fplugin-opt=Dependent.Plugin.OTT:<opt>`:
 
-- `moral` (default): reject `VerdictNotTotal` functions; accept `VerdictTotal` and `TotalityUnchecked`.
-- `strict-total`: require `VerdictTotal` on all imported function symbols in reduced or transported terms.
-- `allow-assuming`: permit `VerdictTotalAssuming` (functions relying on `TERMINATING` pragmas).
+- Use `moral` (default) to allow unchecked and unknown functions. The plugin rejects `VerdictNotTotal`.
+- Use `strict-total` to require recorded totality for imported functions. The plugin rejects `VerdictUnknown`.
+- Use `allow-assuming` with `strict-total` to allow `VerdictTotalAssuming` (functions relying on `TERMINATING` pragmas).
 - `trace`: print `typeEvalPlugin` rewrites, totality checks, and discharged constraints to `stderr`.
 
 ## License

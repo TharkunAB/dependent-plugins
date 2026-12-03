@@ -1,5 +1,13 @@
 # Revision history for dependent-ott
 
+## 0.2.2.0 -- 2026-12-03
+
+* Support the updated GHC totality metadata. Accept `VerdictTotal` with
+  either built-in or plugin provenance.
+* Reject `VerdictUnknown` in `strict-total` mode. With `trace`, the plugin
+  reports why GHC could not verify totality. The default `moral` mode
+  accepts `VerdictUnknown`. Both policies still reject `VerdictNotTotal`.
+
 ## 0.2.1.0 -- 2026-12-02
 
 * Remove unsound definitional regularity for open type variables in `Coe`

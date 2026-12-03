@@ -1,6 +1,6 @@
 cabal-version: 3.4
 name: dependent-ott
-version: 0.2.1.0
+version: 0.2.2.0
 synopsis: Reflection-free Observational Type Theory (OTT) library and GHC plugin for Dependent Haskell
 description:
   @dependent-ott@ provides a reflection-free Observational Type Theory (OTT)

@@ -52,9 +52,12 @@ transported terms is checked against GHC totality metadata
 @typeEvalPlugin@) and @totalityInfo@ (in @tcPlugin@):
 
 * Functions marked @VerdictNotTotal@ are always rejected.
-* Default @moral@ mode accepts @VerdictTotal@ and @TotalityUnchecked@ (for
-  @base@ primitives and same-module definitions whose totality runs post-Tc).
-* @strict-total@ mode requires @VerdictTotal@ on all imported function symbols.
+* Default @moral@ mode accepts @VerdictTotal@, @VerdictUnknown@, and
+  @TotalityUnchecked@. An unknown verdict records that GHC could not verify
+  totality.
+* @strict-total@ mode rejects @VerdictUnknown@ and requires @VerdictTotal@ on
+  imported function symbols, with @VerdictTotalAssuming@ allowed by
+  @allow-assuming@.
 -}
 module Dependent.Plugin.OTT (
     plugin,
@@ -97,7 +100,6 @@ import GHC.Tc.Types.Evidence (EvBindsVar, EvTerm (..), evCoercion)
 import GHC.Tc.Utils.Env (TyThing (ATyCon, AnId), tcLookupGlobal, tcLookupIdMaybe)
 import GHC.Tc.Utils.Monad (getGblEnv, tryTcDiscardingErrs)
 import GHC.Types.Name.Cache (NameCache (nsNames), lookupOrigNameCache)
-import GHC.Types.Totality (TotalityInfo (..), TotalityVerdict (..))
 import GHC.Unit.Finder qualified as Finder
 
 {- Note [POPL 2006 moral contract and totality gating]
@@ -114,13 +116,12 @@ totality checks:
   * In @tcPlugin@, every referenced 'Id' is checked via @totalityInfo@.
   * Any referenced function carrying @TotalityFun (VerdictNotTotal _ _)@ is
     rejected unconditionally in both @moral@ and @strict-total@ modes.
-  * In @strict-total@ mode, every imported function appearing in reduced or
-    transported terms must carry @TotalityFun VerdictTotal@ (or
-    @VerdictTotalAssuming@ when @allow-assuming@ is enabled).
-  * In default @moral@ mode, @TotalityUnchecked@ is permitted so ordinary
-    @base@ primitives and same-module definitions (whose totality analysis runs
-    after typechecking) remain usable while proven-partial imported functions
-    are still rejected.
+  * In @strict-total@ mode, reject @VerdictUnknown@ because GHC could not
+    verify totality. Imported functions must carry @TotalityFun (VerdictTotal _)@.
+    @allow-assuming@ also permits @VerdictTotalAssuming@.
+  * In default @moral@ mode, accept @VerdictUnknown@ and @TotalityUnchecked@.
+    This keeps ordinary @base@ primitives and same-module definitions usable.
+    GHC checks the totality of same-module definitions after typechecking.
 -}
 
 {- Note [Split between typeEvalPlugin and tcPlugin in OTT]
@@ -144,9 +145,9 @@ Accordingly:
 
 -- | Totality policy governing automatic observational reductions and coercions.
 data TotalityPolicy
-    = -- | Reject @VerdictNotTotal@; accept @VerdictTotal@ and @TotalityUnchecked@.
+    = -- | Reject @VerdictNotTotal@. Accept @VerdictUnknown@ and @TotalityUnchecked@.
       PolicyMoral
-    | -- | Require @VerdictTotal@ on all imported function symbols.
+    | -- | Reject @VerdictUnknown@ and require @VerdictTotal@ on imported function symbols.
       PolicyStrictTotal
     deriving (Eq, Show)
 
@@ -875,7 +876,7 @@ checkTypeTotalityTc opts ty0 = unsafeTcPluginTcM $ do
 
 checkTotalityInfo :: OttPluginOpts -> Name -> TotalityInfo -> Either String ()
 checkTotalityInfo opts nm = \case
-    TotalityFun VerdictTotal -> Right ()
+    TotalityFun (VerdictTotal _) -> Right ()
     TotalityFun (VerdictNotTotal reason culprit) ->
         Left
             ( showSDocUnsafe
@@ -884,6 +885,16 @@ checkTotalityInfo opts nm = \case
                     <+> ppr (VerdictNotTotal reason culprit)
                 )
             )
+    TotalityFun verdict@(VerdictUnknown _ _)
+        | optPolicy opts == PolicyStrictTotal ->
+            Left
+                ( showSDocUnsafe
+                    ( ppr nm
+                        <+> text "has no recorded VerdictTotal under strict-total policy:"
+                        <+> ppr verdict
+                    )
+                )
+        | otherwise -> Right ()
     TotalityFun (VerdictTotalAssuming ns)
         | optAllowAssuming opts -> Right ()
         | optPolicy opts == PolicyStrictTotal ->

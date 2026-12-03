@@ -75,11 +75,12 @@ and Gibbons (/Fast and Loose Reasoning is Morally Correct/, POPL 2006):
   "Dependent.Plugin.OTT" are gated by GHC totality metadata
   ('GHC.Types.Totality.VerdictTotal') via @tec_lookup_totality@ and
   @totalityInfo@.
-* Functions recorded as @VerdictNotTotal@ are always rejected. Under default
-  @moral@ mode, @Prelude@ functions such as @not@, @(.)@, and @id@ work
-  directly. Under @-fplugin-opt=Dependent.Plugin.OTT:strict-total@, every
-  imported function symbol appearing in reduced or transported terms must carry
-  @VerdictTotal@.
+* The plugin always rejects @VerdictNotTotal@. The default @moral@ policy
+  accepts unverified functions, including @VerdictUnknown@. This also lets
+  @Prelude@ functions such as @not@, @(.)@, and @id@ work directly.
+  @-fplugin-opt=Dependent.Plugin.OTT:strict-total@ rejects @VerdictUnknown@
+  and requires @VerdictTotal@ for imported functions. The @allow-assuming@
+  option also permits @VerdictTotalAssuming@.
 * Pure library combinators ('funext', 'happly', 'HasObsEq', 'ObsIso',
   'coePair', 'coeMaybe', 'coeList', 'coeEither', 'coeFun', 'HEq') use zero
   @unsafeCoerce@.

@@ -1,5 +1,15 @@
 # Revision history for dependent-refined
 
+## 0.2.1.0 -- 2026-12-03
+
+* Check constructor measures (`measure=Type/Ctor:base+w@idx/...`), structural
+  ranks for lists and polymorphic recursive datatypes, and per-function ranking
+  slots across mutually recursive SCCs.
+* Check recursive calls through verified total helpers whose Core bodies prove
+  non-increasing or strictly decreasing result bounds.
+* Check countdowns over machine `Int` (with target signed overflow semantics)
+  and `Natural` (requiring every subtraction to be defined).
+
 ## 0.2.0.0 -- 2026-12-03
 
 * Read totality provenance and unknown verdicts from GHC's format-84 interfaces.
@@ -7,10 +17,6 @@
 * Use GHC's totality plugin hook to verify supported self-recursive Integer
   bindings with Z3. Export verified verdicts with plugin provenance so clients
   can use them for strict totality checks and proof erasure.
-* Infer structural ranks for lists and recursive datatypes. Check recursive
-  calls through a helper whose verified definition bounds its result size.
-* Check countdowns over machine `Int` and `Natural`. Account for signed
-  arithmetic overflow and require every `Natural` subtraction to be defined.
 
 ## 0.1.0.0 -- 2026-12-02
 

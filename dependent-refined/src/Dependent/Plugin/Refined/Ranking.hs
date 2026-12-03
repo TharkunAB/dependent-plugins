@@ -5,7 +5,7 @@ module Dependent.Plugin.Refined.Ranking (proveRankingScc) where
 
 import Control.Monad (guard)
 import Control.Monad.State.Strict (StateT, execStateT, gets, lift, modify')
-import Data.List (find, nub, sort)
+import Data.List (find, intersect, nub, sort)
 import Data.Maybe (catMaybes)
 import GHC.Builtin.Modules (gHC_INTERNAL_NUM_INTEGER)
 import GHC.Core.Multiplicity (scaledThing)
@@ -31,12 +31,13 @@ data Value
     = IntegerValue
     | BoolValue
     | MeasuredValue !Measure
+    | OpaqueValue
 
--- | An SCC member with its value parameters separated from its body.
-data Member = Member !Id ![Id] !CoreExpr
+-- | An SCC member with separate type and value parameters.
+data Member = Member !Id ![TyVar] ![Id] !CoreExpr
 
--- | A recursive call with its path conditions and both sets of ranks.
-data Step = Step ![F.Expr] ![Maybe F.Expr] ![Maybe F.Expr]
+-- | A recursive call with its path conditions and source and target ranks.
+data Step = Step ![F.Expr] !Id ![Maybe F.Expr] !Id ![Maybe F.Expr]
 
 -- | The traversal budget and the data collected for the solver.
 data Walk = Walk
@@ -54,6 +55,10 @@ GHC's totality verdict quantifies over finite total arguments. A measure
 assigns an integer to each constructor tree by recursion on its direct
 fields. Validate every constructor clause. Its expression must be
 nonnegative for all nonnegative ranks of the recursive fields.
+The default measure counts a non-nullary constructor and its direct
+recursive fields. It assigns zero to a nullary constructor. A recursive
+field has exactly the instantiated type of the result. Unmeasured
+lifted payloads can pass through the body without contributing a rank.
 
 Each symbolic variable stands for a value in the supported fragment.
 Only an inspected constructor match can relate its rank to field ranks.
@@ -61,8 +66,11 @@ The checker visits every alternative, even when it cannot derive a guard.
 It also visits constructor fields, let bindings, and arguments of calls.
 These checks cover work that laziness can defer.
 
-A candidate gives each member a fixed tuple of ranks. Check strict
-lexicographic descent and lower bounds on both endpoints of every call.
+A candidate gives each member a fixed tuple of parameter slots. The
+tuples have the same length and can use different slots. Check strict
+lexicographic descent and lower bounds on both endpoints of every call,
+using the source member's slots at entry and the target member's slots
+at the call. A polymorphic call must preserve the type parameters.
 A solver failure rejects a candidate. It does not prove divergence.
 -}
 
@@ -80,39 +88,29 @@ proveRankingScc opts rulesSafe bindings = case prepare of
     prepare = do
         guard (not (null bindings) && all tbUserBinding bindings)
         members <- traverse memberOf bindings
-        let paramTypes = concatMap (\(Member _ params _) -> map idType params) members
-            -- Module options can mention a datatype absent from this SCC.
-            findDomain name ty = case splitTyConApp_maybe (coreFullView ty) of
-                Just (tc, _) -> name == getOccString tc || name == qualifiedName tc
-                _ -> False
-            domains name = nubTypes (filter (findDomain name) paramTypes)
-        measures <-
-            fmap catMaybes $
-                traverse
-                    ( \spec@(MeasureSpec name _) -> case domains name of
-                        [] -> Just Nothing
-                        [domain] -> Just <$> resolveMeasure spec domain
-                        _ -> Nothing
-                    )
-                    (optMeasures opts)
-        guard (uniqueTypes [ty | Measure ty _ <- measures])
+        let paramTypes = nubTypes (concatMap (\(Member _ _ params _) -> map idType params) members)
+            tyCons = nub [tc | ty <- paramTypes, Just (tc, _) <- [splitTyConApp_maybe (coreFullView ty)]]
+            specs = optMeasures opts
+        guard (all (\spec -> length (filter (matchesMeasure spec) tyCons) <= 1) specs)
+        measures <- catMaybes <$> traverse (measureFor specs) paramTypes
         work <- execStateT (mapM_ (walkMember (valueOf measures) members) members) (Walk 512 [] [])
         guard (not (null (walkSteps work)))
-        let bound = minimum [length params | Member _ params _ <- members]
-            slots = [i | i <- [0 .. bound - 1], all (hasRankAt i measures) members]
-            candidates = [[i] | i <- slots] ++ [[i, j] | i <- slots, j <- slots, i /= j]
+        let slots = [(fn, [i | (i, v) <- zip [0 ..] params, hasRank measures v]) | Member fn _ params _ <- members]
+            candidates = rankCandidates slots
         guard (not (null candidates))
         pure (measures, work, take 32 candidates)
 
     memberOf binding = do
         let (params, body) = collectBinders (tbExpr binding)
-        guard (not (null params) && all isId params)
-        pure (Member (tbId binding) params body)
+            (typeParams, valueParams) = span isTyVar params
+        guard (not (null valueParams) && all isId valueParams)
+        pure (Member (tbId binding) typeParams valueParams body)
 
-    hasRankAt i measures (Member _ params _) = case valueOf measures (idType (params !! i)) of
-        Just IntegerValue -> True
-        Just MeasuredValue{} -> True
-        _ -> False
+    hasRank measures v = case valueOf measures (idType v) of
+        Nothing -> False
+        Just BoolValue -> False
+        Just OpaqueValue -> False
+        Just _ -> True
 
     prove vars goal = do
         result <- checkValidityFixpoint opts vars [] [] [] goal
@@ -129,9 +127,22 @@ proveRankingScc opts rulesSafe bindings = case prepare of
 nubTypes :: [Type] -> [Type]
 nubTypes = foldr (\ty xs -> if any (eqType ty) xs then xs else ty : xs) []
 
--- | Check that every measure has a different domain.
-uniqueTypes :: [Type] -> Bool
-uniqueTypes types = length types == length (nubTypes types)
+-- | Try the same slots first, then vary the slots of individual members.
+rankCandidates :: [(Id, [Int])] -> [IdEnv [Int]]
+rankCandidates [] = []
+rankCandidates members@((_, first) : rest) =
+    [mkVarEnv [(fn, slots) | (fn, _) <- members] | slots <- singles common ++ pairs common]
+        ++ distinct singles
+        ++ distinct pairs
+  where
+    common = foldl' intersect first (map snd rest)
+    singles slots = [[i] | i <- slots]
+    pairs slots = [[i, j] | i <- slots, j <- slots, i /= j]
+    distinct choose =
+        [ mkVarEnv choices
+        | choices@((_, firstSlots) : otherSlots) <- traverse (\(fn, slots) -> map (fn,) (choose slots)) members
+        , any ((/= firstSlots) . snd) otherSlots
+        ]
 
 -- | Obtain the module-qualified name accepted by the option parser.
 qualifiedName :: (NamedThing a) => a -> String
@@ -139,26 +150,50 @@ qualifiedName a = case nameModule_maybe (getName a) of
     Just m -> moduleNameString (moduleName m) ++ "." ++ getOccString a
     Nothing -> getOccString a
 
+-- | Resolve options on the datatype and instantiate its measure at this type.
+measureFor :: [MeasureSpec] -> Type -> Maybe (Maybe Measure)
+measureFor specs domain = case splitTyConApp_maybe (coreFullView domain) of
+    Just (tc, _) -> case filter (\spec -> matchesMeasure spec tc) specs of
+        [] -> Just (if numericOrBool then Nothing else resolveMeasure Nothing domain)
+        [spec] -> Just <$> resolveMeasure (Just spec) domain
+        _ -> Nothing
+    Nothing -> Just Nothing
+  where
+    numericOrBool = any (eqType domain) [integerTy, naturalTy, intTy, boolTy]
+
+-- | Match a constructor type name without choosing between distinct datatypes.
+matchesMeasure :: MeasureSpec -> TyCon -> Bool
+matchesMeasure (MeasureSpec name _) tc = name == getOccString tc || name == qualifiedName tc
+
 -- | Check constructor coverage, representation and field identities.
-resolveMeasure :: MeasureSpec -> Type -> Maybe Measure
-resolveMeasure (MeasureSpec _ clauses) domain = do
+resolveMeasure :: Maybe MeasureSpec -> Type -> Maybe Measure
+resolveMeasure spec domain = do
     (tc, args) <- splitTyConApp_maybe (coreFullView domain)
     let constructors = tyConDataCons tc
-        names = map getOccString constructors
-        declared = [name | MeasureClause name _ _ <- clauses]
     guard (isVanillaAlgTyCon tc && isLiftedTypeKind (typeKind domain) && not (isNewTyCon tc) && not (null constructors))
-    guard (sort names == sort declared)
-    Measure domain <$> traverse (resolveClause args) constructors
+    case spec of
+        Just (MeasureSpec _ clauses) ->
+            guard (sort (map getOccString constructors) == sort [name | MeasureClause name _ _ <- clauses])
+        Nothing -> pure ()
+    clauses <- traverse (resolveClause args) constructors
+    case spec of
+        Just _ -> pure ()
+        Nothing -> guard (any (\(_, _, _, terms) -> not (null terms)) clauses)
+    pure (Measure domain clauses)
   where
     resolveClause args dc = do
         guard (isVanillaDataCon dc)
         fields <- map scaledThing <$> dataConInstOrigArgTys_maybe dc args
         representation <- map scaledThing <$> dataConInstArgTys_maybe dc args
-        let supported ty = any (eqType ty) [domain, integerTy, boolTy]
-        guard (eqTypes fields representation && all supported fields)
-        MeasureClause _ constant terms <- find (\(MeasureClause name _ _) -> name == getOccString dc) clauses
-        let positions = map fst terms
-        guard (positions == nub positions && all (\i -> i >= 0 && i < length fields && eqType (fields !! i) domain) positions)
+        guard (eqTypes fields representation && all (isLiftedTypeKind . typeKind) fields)
+        let recursive = [i | (i, ty) <- zip [0 ..] fields, eqType ty domain]
+        (constant, terms) <- case spec of
+            Nothing -> pure (if null fields then 0 else 1, [(i, 1) | i <- recursive])
+            Just (MeasureSpec _ clauses) -> do
+                MeasureClause _ constant terms <- find (\(MeasureClause name _ _) -> name == getOccString dc) clauses
+                let positions = map fst terms
+                guard (positions == nub positions && all (\i -> elem i recursive) positions)
+                pure (constant, terms)
         pure (dc, fields, constant, terms)
 
 -- | Select the solver interpretation from the exact type of a value.
@@ -166,7 +201,9 @@ valueOf :: [Measure] -> Type -> Maybe Value
 valueOf measures ty
     | eqType ty integerTy = Just IntegerValue
     | eqType ty boolTy = Just BoolValue
-    | otherwise = MeasuredValue <$> find (\(Measure domain _) -> eqType domain ty) measures
+    | Just measure <- find (\(Measure domain _) -> eqType domain ty) measures = Just (MeasuredValue measure)
+    | isLiftedTypeKind (typeKind ty) = Just OpaqueValue
+    | otherwise = Nothing
 
 -- | Introduce a fresh variable of the requested solver sort.
 newSymbol :: F.Sort -> Ranking F.Expr
@@ -184,6 +221,7 @@ bindValue valueOfType v = case valueOfType (idType v) of
     Just MeasuredValue{} -> do
         rank <- newSymbol F.intSort
         pure (Just rank, [nonNeg rank])
+    Just OpaqueValue -> pure (Nothing, [])
     Nothing -> lift Nothing
 
 -- | Give local values a symbol so repeated uses do not duplicate large terms.
@@ -199,7 +237,7 @@ nameValue valueOfType v (Just value) = do
 
 -- | Check the body and collect every call to an SCC member.
 walkMember :: (Type -> Maybe Value) -> [Member] -> Member -> Ranking ()
-walkMember valueOfType members (Member _ params body) = do
+walkMember valueOfType members (Member source typeParams params body) = do
     (ranks, assumptions) <- unzip <$> traverse (bindValue valueOfType) params
     let walkExpr scope guards expr = do
             remaining <- gets walkBudget
@@ -233,10 +271,14 @@ walkMember valueOfType members (Member _ params body) = do
             | otherwise = lift Nothing
 
         walkCall scope guards expr fun args
-            | Just (Member _ target _) <- find (\(Member v _ _) -> fun == v) members = do
-                guard (all (not . isTyCoArg) args && eqTypes (map exprType args) (map idType target))
-                next <- traverse (walkExpr scope guards) args
-                modify' (\st -> st{walkSteps = Step guards ranks next : walkSteps st})
+            | Just (Member target targetTypes targetParams _) <- find (\(Member v _ _ _) -> fun == v) members = do
+                let (typeArgs, valueArgs) = splitAt (length targetTypes) args
+                instantiated <- lift (traverse (\case Type ty -> Just ty; _ -> Nothing) typeArgs)
+                guard (eqTypes instantiated (map mkTyVarTy typeParams))
+                let expected = map (substTyWith targetTypes instantiated . idType) targetParams
+                guard (all (not . isTyCoArg) valueArgs && eqTypes (map exprType valueArgs) expected)
+                next <- traverse (walkExpr scope guards) valueArgs
+                modify' (\st -> st{walkSteps = Step guards source ranks target next : walkSteps st})
                 pure Nothing
             | isDataConWorkId_maybe fun == Just integerISDataCon
             , [Lit (LitNumber LitNumInt n)] <- args =
@@ -290,7 +332,7 @@ checkAlternatives kind alts = do
     let cases = case kind of
             BoolValue -> [(falseDataCon, []), (trueDataCon, [])]
             MeasuredValue (Measure _ clauses) -> [(dc, fields) | (dc, fields, _, _) <- clauses]
-            IntegerValue -> []
+            _ -> []
         heads = [dc | Alt (DataAlt dc) _ _ <- alts]
         defaultCount = length [() | Alt DEFAULT [] _ <- alts]
         wellTyped (Alt DEFAULT fields _) = null fields
@@ -332,16 +374,17 @@ nonNeg :: F.Expr -> F.Expr
 nonNeg e = F.PAtom F.Ge e (eInt 0)
 
 -- | Require lower bounds and strict descent on every recursive call.
-obligations :: [Step] -> [Int] -> F.Expr
-obligations steps slots = F.PAnd (map onStep steps)
+obligations :: [Step] -> IdEnv [Int] -> F.Expr
+obligations steps candidate = F.PAnd (map onStep steps)
   where
-    onStep (Step guards old new) =
-        case traverse (\i -> (,) <$> old !! i <*> new !! i) slots of
+    onStep (Step guards source old target new) =
+        case zip <$> ranksAt source old <*> ranksAt target new of
             Nothing -> F.PNot F.PTrue
             Just ranks ->
                 F.PImp
                     (F.PAnd guards)
                     (F.PAnd (map nonNeg (map fst ranks ++ map snd ranks) ++ [less ranks]))
+    ranksAt member ranks = lookupVarEnv candidate member >>= traverse (ranks !!)
     less [] = F.PNot F.PTrue
     less [(old, new)] = F.PAtom F.Lt new old
     less ((old, new) : rest) =

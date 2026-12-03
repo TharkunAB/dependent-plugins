@@ -51,6 +51,7 @@ library
   other-modules:
     Dependent.Plugin.Refined.CoreChc
     Dependent.Plugin.Refined.HelperBounds
+    Dependent.Plugin.Refined.NumericRank
     Dependent.Plugin.Refined.Ranking
     Dependent.Plugin.Refined.Smt
     Dependent.Plugin.Refined.TcPlugin

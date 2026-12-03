@@ -35,6 +35,7 @@ import Data.List (intercalate)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 
+import Dependent.Plugin.Refined.NumericRank (numberLiteral)
 import Dependent.Plugin.Refined.Ranking (proveRankingScc)
 import Dependent.Plugin.Refined.Smt (
     RefinedPluginOpts (..),
@@ -64,6 +65,7 @@ import GHC.Core.Predicate (Pred (ClassPred), classifyPredType, isDictId)
 import GHC.Core.Rules.Trust (ruleReach, trustedClosedRule)
 import GHC.Core.SimpleOpt (SimpleOpts (so_eta_red), simpleOptExpr)
 import GHC.Core.TyCo.Compare (eqType)
+import GHC.Data.Bag (bagToList)
 import GHC.Data.OrdList (fromOL)
 import GHC.Driver.Config (initSimpleOpts)
 import GHC.Hs.Utils (CollectFlag (CollNoDictBinders), collectHsBindBinders)
@@ -72,6 +74,7 @@ import GHC.HsToCore.Monad (initDs)
 import GHC.Plugins hiding (TcPlugin, msg, (<>))
 import GHC.Tc.Gen.SourceTable (sourceRuleOwners, unfoldingTemplateOrDFun)
 import GHC.Tc.Types (TcGblEnv (..), tcVisibleOrphanMods)
+import GHC.Tc.Types.Evidence (EvBind (..), EvTerm (EvExpr))
 import GHC.Types.Error (errorsFound)
 import GHC.Types.Unique (getKey)
 import GHC.Unit.External (ExternalPackageState (eps_rule_base))
@@ -129,11 +132,17 @@ refinedTotalityCheckPlugin opts =
                                     | Just _ <- selfCallArgs fn params body ->
                                         TotalityPluginNotTotal provenance (text reason)
                                 _ -> TotalityPluginUnknown
-            _ | eligible ctx -> do
-                let rulesSafe = not <$> anyM (\b -> hasUntrustedRules ctx (tbId b) (tbExpr b)) bindings
-                proved <- proveRankingScc opts rulesSafe (helperBody ctx) bindings
-                pure (if proved then TotalityPluginTotal provenance else TotalityPluginUnknown)
-              | otherwise -> pure TotalityPluginUnknown
+            _
+                | eligible ctx -> do
+                    let rulesSafe = not <$> anyM (\b -> hasUntrustedRules ctx (tbId b) (tbExpr b)) bindings
+                        expand = expandDictionaries (dictionaryAliases ctx)
+                        ranked = [b{tbExpr = expand (tbExpr b)} | b <- bindings]
+                        platform = targetPlatform (hsc_dflags (tcc_hsc_env ctx))
+                    proved <- case ranked of
+                        [b] | closedNumericProof ctx b -> rulesSafe
+                        _ -> proveRankingScc opts platform rulesSafe (helperBody ctx) ranked
+                    pure (if proved then TotalityPluginTotal provenance else TotalityPluginUnknown)
+                | otherwise -> pure TotalityPluginUnknown
         , totalityPluginStop = \() -> pure ()
         }
   where
@@ -141,6 +150,21 @@ refinedTotalityCheckPlugin opts =
     eligible ctx = fst (tcc_builtin_reason ctx) `elem` [ReasonNoDecrease, ReasonCallsNotTotal, ReasonTooManyGraphs]
     anyM _ [] = pure False
     anyM f (x : xs) = f x >>= \ok -> if ok then pure True else anyM f xs
+
+-- | Recognize a closed proof that applies a verified function to a defined numeric literal.
+closedNumericProof :: TotalityCheckCtx -> TotalityBinding -> Bool
+closedNumericProof ctx b
+    | tbUserBinding b
+    , (Var fn, [arg]) <- collectArgs (tbExpr b)
+    , fn /= tbId b
+    , Just (_, _, _, input, result) <- splitFunTy_maybe (idType fn)
+    , eqType input (exprType arg) && eqType result (idType (tbId b))
+    , Just _ <- zeroPayloadProofDataCon_maybe result
+    , Just VerdictTotal{} <- tcc_lookup_verdict ctx (idName fn)
+    , (Var literal, args) <- collectArgs arg
+    , Just _ <- numberLiteral (targetPlatform (hsc_dflags (tcc_hsc_env ctx))) literal args =
+        True
+    | otherwise = False
 
 -- | Obtain checked Core for an exact, previously verified helper.
 helperBody :: TotalityCheckCtx -> Id -> IO (Maybe CoreExpr)
@@ -180,6 +204,40 @@ helperBody ctx fn
         _ -> pure Nothing
     definesHelper = any ((== name) . idName) . collectHsBindBinders CollNoDictBinders . unLoc
 
+{- Note [Dictionaries in ranking expressions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The hook sees one binding at a time. Its overloaded operations can refer
+to dictionary aliases from the module evidence. Follow variable aliases
+of exactly the same dictionary type. Leave given, computed and cyclic
+evidence untouched. The numeric checker still verifies the identity of
+the final global dictionary. Rule reachability follows the same aliases.
+-}
+
+-- | Collect the module's type-preserving dictionary aliases.
+dictionaryAliases :: TotalityCheckCtx -> IdEnv Id
+dictionaryAliases ctx =
+    mkVarEnv
+        [ (v, target)
+        | EvBind{eb_lhs = v, eb_rhs = EvExpr (Var target)} <- bagToList (tcg_ev_binds (tcc_tcg_env ctx))
+        , isDictId v
+        , isId target
+        , eqType (idType v) (idType target)
+        ]
+
+-- | Replace free aliases only when the evidence chain reaches a global dictionary.
+expandDictionaries :: IdEnv Id -> CoreExpr -> CoreExpr
+expandDictionaries aliases rhs = case replacements of
+    [] -> rhs
+    _ -> substExpr (mkOpenSubst inScope replacements) rhs
+  where
+    originals = filter isLocalId (exprSomeFreeVarsList isDictId rhs)
+    replacements = [(v, Var target) | v <- originals, Just target <- [resolve emptyVarSet v]]
+    inScope = mkInScopeSet (exprFreeVars rhs `unionVarSet` mkVarSet [v | (_, Var v) <- replacements])
+    resolve seen v
+        | v `elemVarSet` seen = Nothing
+        | isGlobalId v = Just v
+        | otherwise = lookupVarEnv aliases v >>= resolve (extendVarSet seen v)
+
 -- | Check local and imported rules before using standard arithmetic semantics.
 hasUntrustedRules :: TotalityCheckCtx -> Id -> CoreExpr -> IO Bool
 hasUntrustedRules ctx fn rhs = do
@@ -203,8 +261,10 @@ hasUntrustedRules ctx fn rhs = do
         reachable = ruleReach ruleEnv definition isId [fn]
     pure (any rewritten reachable)
   where
+    aliases = dictionaryAliases ctx
     definition v
         | v == fn = Just rhs
+        | isLocalId v, isDictId v, Just target <- lookupVarEnv aliases v = Just (Var target)
         | otherwise = unfoldingTemplateOrDFun (realIdUnfolding v)
 
     hscEnv = tcc_hsc_env ctx

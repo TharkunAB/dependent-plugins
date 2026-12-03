@@ -10,9 +10,11 @@ import Data.Maybe (catMaybes)
 import GHC.Builtin.Modules (gHC_INTERNAL_NUM_INTEGER)
 import GHC.Core.Multiplicity (scaledThing)
 import GHC.Core.TyCo.Compare (eqType, eqTypes)
+import GHC.Platform (Platform)
 import GHC.Plugins
 
 import Dependent.Plugin.Refined.HelperBounds (ConstructorRank, HelperBound, helperFacts, proveHelperBound)
+import Dependent.Plugin.Refined.NumericRank
 import Dependent.Plugin.Refined.Smt (
     MeasureClause (..),
     MeasureSpec (..),
@@ -30,6 +32,7 @@ data Measure = Measure !Type ![ConstructorRank]
 -- | The supported interpretations of a Core value in a ranking query.
 data Value
     = IntegerValue
+    | NumericValue !NumberDomain
     | BoolValue
     | MeasuredValue !Measure
     | OpaqueValue
@@ -46,6 +49,7 @@ data Walk = Walk
     , walkSymbols :: ![(F.Symbol, F.Sort)]
     , walkSteps :: ![Step]
     , walkHelperFacts :: ![F.Expr]
+    , walkSafety :: ![F.Expr]
     }
 
 -- | A traversal that fails for unsupported Core or when its budget runs out.
@@ -77,8 +81,8 @@ A solver failure rejects a candidate. It does not prove divergence.
 -}
 
 -- | Prove a ranking function for all calls in a supported first-order SCC.
-proveRankingScc :: RefinedPluginOpts -> IO Bool -> (Id -> IO (Maybe CoreExpr)) -> [TotalityBinding] -> IO Bool
-proveRankingScc opts rulesSafe lookupHelper bindings = case prepare of
+proveRankingScc :: RefinedPluginOpts -> Platform -> IO Bool -> (Id -> IO (Maybe CoreExpr)) -> [TotalityBinding] -> IO Bool
+proveRankingScc opts platform rulesSafe lookupHelper bindings = case prepare of
     Nothing -> pure False
     Just (measures, members, candidates) -> do
         safe <- rulesSafe
@@ -86,11 +90,13 @@ proveRankingScc opts rulesSafe lookupHelper bindings = case prepare of
         if valid
             then do
                 helpers <- verifiedHelpers measures members
-                case execStateT (mapM_ (walkMember (valueOf measures) helpers members) members) (Walk 512 [] [] []) of
-                    Just work | not (null (walkSteps work)) ->
-                        anyM
-                            (prove (walkSymbols work) . F.PImp (F.PAnd (walkHelperFacts work)) . obligations (walkSteps work))
-                            candidates
+                case execStateT (mapM_ (walkMember platform (valueOf measures) helpers members) members) (Walk 512 [] [] [] []) of
+                    Just work | not (null (walkSteps work)) -> do
+                        let validGoal = prove (walkSymbols work) . F.PImp (F.PAnd (walkHelperFacts work))
+                        defined <- case walkSafety work of
+                            [] -> pure True
+                            conditions -> validGoal (F.PAnd conditions)
+                        if defined then anyM (validGoal . obligations (walkSteps work)) candidates else pure False
                     _ -> pure False
             else pure False
   where
@@ -226,6 +232,7 @@ resolveMeasure spec domain = do
 valueOf :: [Measure] -> Type -> Maybe Value
 valueOf measures ty
     | eqType ty integerTy = Just IntegerValue
+    | Just d <- numberDomain ty = Just (NumericValue d)
     | eqType ty boolTy = Just BoolValue
     | Just measure <- find (\(Measure domain _) -> eqType domain ty) measures = Just (MeasuredValue measure)
     | isLiftedTypeKind (typeKind ty) = Just OpaqueValue
@@ -240,8 +247,11 @@ newSymbol sort' = do
     pure (F.EVar symbol)
 
 -- | Bind an input value and record a lower bound for a measured input.
-bindValue :: (Type -> Maybe Value) -> Id -> Ranking (Maybe F.Expr, [F.Expr])
-bindValue valueOfType v = case valueOfType (idType v) of
+bindValue :: Platform -> (Type -> Maybe Value) -> Id -> Ranking (Maybe F.Expr, [F.Expr])
+bindValue platform valueOfType v = case valueOfType (idType v) of
+    Just (NumericValue d) -> do
+        x <- newSymbol F.intSort
+        pure (Just x, numberBounds platform d x)
     Just IntegerValue -> (,[]) . Just <$> newSymbol F.intSort
     Just BoolValue -> (,[]) . Just <$> newSymbol F.boolSort
     Just MeasuredValue{} -> do
@@ -262,9 +272,9 @@ nameValue valueOfType v (Just value) = do
     pure (Just symbol, [equal symbol value])
 
 -- | Check the body and collect every call to an SCC member.
-walkMember :: (Type -> Maybe Value) -> IdEnv HelperBound -> [Member] -> Member -> Ranking ()
-walkMember valueOfType helpers members (Member source typeParams params body) = do
-    (ranks, assumptions) <- unzip <$> traverse (bindValue valueOfType) params
+walkMember :: Platform -> (Type -> Maybe Value) -> IdEnv HelperBound -> [Member] -> Member -> Ranking ()
+walkMember platform valueOfType helpers members (Member source typeParams params body) = do
+    (ranks, assumptions) <- unzip <$> traverse (bindValue platform valueOfType) params
     let walkExpr scope guards expr = do
             remaining <- gets walkBudget
             guard (remaining > 0)
@@ -306,6 +316,14 @@ walkMember valueOfType helpers members (Member source typeParams params body) = 
                 next <- traverse (walkExpr scope guards) valueArgs
                 modify' (\st -> st{walkSteps = Step guards source ranks target next : walkSteps st})
                 pure Nothing
+            | Just n <- numberLiteral platform fun args = pure (Just (eInt n))
+            | Just (op, a, b) <- numberCall fun args = do
+                left <- walkExpr scope guards a
+                right <- walkExpr scope guards b
+                (result, conditions) <- lift (applyNumberOp platform op left right)
+                let requirements = map (F.PImp (F.PAnd guards)) conditions
+                modify' (\st -> st{walkSafety = requirements ++ walkSafety st})
+                pure result
             | isDataConWorkId_maybe fun == Just integerISDataCon
             , [Lit (LitNumber LitNumInt n)] <- args =
                 pure (Just (eInt n))
@@ -348,7 +366,7 @@ walkMember valueOfType helpers members (Member source typeParams params body) = 
                  in walkExpr scope (maybe guards (\val -> test val : guards) value) rhs
             (MeasuredValue (Measure _ clauses), DataAlt dc) -> do
                 (_, _, constant, terms) <- lift (find (\(con, _, _, _) -> con == dc) clauses)
-                (vals, facts) <- unzip <$> traverse (bindValue valueOfType) fields
+                (vals, facts) <- unzip <$> traverse (bindValue platform valueOfType) fields
                 let scope' = extendVarEnvList scope (zip fields vals)
                     equation = do
                         rank <- value

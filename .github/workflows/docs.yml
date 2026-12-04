@@ -14,9 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GHC_RELEASE_TAG: snapshot-2026-12-03-85da58eb0a
-  GHC_BINDIST_NAME: ghc-10.1.20261115.1-x86_64-ubuntu24.04-linux-dependent-85da58eb0a.tar.xz
-  GHC_BINDIST_SHA256: 94eeba0571eef9fcfc8b751589dbf5b3ebd26d9be83d69b00c3db31992234225
+  GHC_RELEASE_TAG: snapshot-2026-12-04-ce6e542e11
+  GHC_BINDIST_NAME: ghc-10.1.20261115.1-x86_64-ubuntu24.04-linux-dependent-ce6e542e11.tar.xz
+  GHC_BINDIST_SHA256: 5b071aa4acb2fc304a339edcd0f6aa593826cac6f19965785fb82d033e46206d
   R2_BUCKET: dh-hackage
   HADDOCK_BASE_URL: https://dh-hackage.tharkun.se/package/$pkg-$version/docs
 

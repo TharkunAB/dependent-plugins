@@ -57,7 +57,7 @@ library
     base >=4.23 && <5,
     containers >=0.6 && <0.9,
     dependent-base >=0.1 && <0.2,
-    dependent-gpu >=0.1 && <0.2,
+    dependent-gpu >=0.2 && <0.3,
     ghc >=10.1 && <10.3,
 
 test-suite dependent-gpu-plugin-test
@@ -72,7 +72,7 @@ test-suite dependent-gpu-plugin-test
   build-depends:
     base >=4.23 && <5,
     dependent-base >=0.1 && <0.2,
-    dependent-gpu >=0.1 && <0.2,
+    dependent-gpu >=0.2 && <0.3,
     dependent-gpu-plugin,
     directory,
     filepath,

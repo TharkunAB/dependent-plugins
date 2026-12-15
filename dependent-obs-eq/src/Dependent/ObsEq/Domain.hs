@@ -78,7 +78,9 @@ module Dependent.ObsEq.Domain (
     mkAdtObsDict,
     evalObsVerdict,
     runObsTestLoop,
+    runObsSeededLoop,
     runObsOnLoop,
+    runObsOnSeededLoop,
     runObsByLoop,
     obsNoBaseline,
     obsJustBaseline,
@@ -113,7 +115,7 @@ import Control.Exception (
  )
 import Data.Bits (shiftR, xor, (.&.))
 import Data.Char (chr, ord)
-import Data.Word (Word64)
+import Data.Word (Word32, Word64)
 import GHC.Generics (
     C,
     Constructor,
@@ -796,6 +798,23 @@ instance ObsGen Word where
     obsApprox = obsScalarApprox
     obsShow = obsSafeShowScalar
 
+instance ObsGen Word32 where
+    obsGen = sized $ \sz ->
+        if sz <= 0
+            then pure 0
+            else
+                let half = max 1 (sz `quot` 2)
+                 in frequency
+                        [ (1, pure (fromIntegral sz))
+                        , (2, fromIntegral <$> chooseInt (half, sz))
+                        , (1, fromIntegral <$> chooseInt (0, sz))
+                        ]
+    obsGenPartial pct = mixPartial pct obsGen
+    obsShrink 0 = []
+    obsShrink w = 0 : [w - d | d <- takeWhile (> 0) (iterate (`quot` 2) w), w - d /= w, w - d /= 0]
+    obsApprox = obsScalarApprox
+    obsShow = obsSafeShowScalar
+
 instance ObsGen Integer where
     obsGen = sized $ \sz ->
         if sz <= 0
@@ -1361,7 +1380,22 @@ evalObsVerdictFull ::
     (env -> r) ->
     (env -> r) ->
     IO (ObsVerdict env)
-evalObsVerdictFull cfg mbBaseline checkGuard mkEnvGen shrinkEnv approxR evalLhs evalRhs = do
+evalObsVerdictFull cfg mbBaseline checkGuard mkEnvGen shrinkEnv approxR evalLhs evalRhs =
+    evalObsVerdictWithSeed cfg Nothing mbBaseline checkGuard mkEnvGen shrinkEnv approxR evalLhs evalRhs
+
+evalObsVerdictWithSeed ::
+    forall env r.
+    ObsConfig ->
+    Maybe (Int, env) ->
+    Maybe (Int -> Gen env) ->
+    (env -> IO GuardResult) ->
+    (Int -> Gen env) ->
+    (env -> [env]) ->
+    (Int -> r -> IO ObsTree) ->
+    (env -> r) ->
+    (env -> r) ->
+    IO (ObsVerdict env)
+evalObsVerdictWithSeed cfg mbSeeded mbBaseline checkGuard mkEnvGen shrinkEnv approxR evalLhs evalRhs = do
     let nTests = max 1 (fromIntegral (obsTests cfg) :: Int)
         maxAttempts = 10 * nTests
         maxSz = max 0 (fromIntegral (obsMaxSize cfg) :: Int)
@@ -1461,13 +1495,27 @@ evalObsVerdictFull cfg mbBaseline checkGuard mkEnvGen shrinkEnv approxR evalLhs 
                                 (shrunkSteps, minEnv, (minL, minR)) <- shrinkLoop 0 env (tL, tR)
                                 pure (Refuted (passed + 1) shrunkSteps minEnv minL minR)
 
-    case mbBaseline of
-        Nothing -> mainLoop 0 0 Nothing
-        Just baseGen -> do
-            pre <- baselineLoop baseGen 0 Nothing
-            case pre of
-                Left verdict -> pure verdict
-                Right mbUnk -> mainLoop 0 0 mbUnk
+    let runStandard =
+            case mbBaseline of
+                Nothing -> mainLoop 0 0 Nothing
+                Just baseGen -> do
+                    pre <- baselineLoop baseGen 0 Nothing
+                    case pre of
+                        Left verdict -> pure verdict
+                        Right mbUnk -> mainLoop 0 0 mbUnk
+    case mbSeeded of
+        Nothing -> runStandard
+        Just (seedSampleNum, candEnv) -> do
+            gRes <- checkGuard candEnv
+            case gRes of
+                GuardHolds -> do
+                    (cmp, tL, tR) <- testEnv candEnv
+                    case cmp of
+                        ObsApart -> do
+                            (shrunkSteps, minEnv, (minL, minR)) <- shrinkLoop 0 candEnv (tL, tR)
+                            pure (Refuted (max 1 seedSampleNum) shrunkSteps minEnv minL minR)
+                        _ -> runStandard
+                _ -> runStandard
 
 keepFirstUnknown :: Maybe InconclusiveReason -> InconclusiveReason -> Maybe InconclusiveReason
 keepFirstUnknown Nothing r = Just r
@@ -1551,6 +1599,41 @@ runObsTestLoop cfg mbBase checkGuard mkEnvGen shrinkEnv showEnv approxR evalLhs 
         Refuted sampleNum shrunkSteps minEnv minL minR ->
             formatRefuted showEnv "lhs" "rhs" sampleNum shrunkSteps minEnv minL minR
 
+{- | Confirm and shrink a priority candidate counterexample before falling back
+to the standard 'runObsTestLoop' schedule.
+-}
+runObsSeededLoop ::
+    forall env r.
+    ObsConfig ->
+    Maybe (Int -> Gen env) ->
+    (env -> IO GuardResult) ->
+    (Int -> Gen env) ->
+    (env -> [env]) ->
+    (env -> String) ->
+    (Int -> r -> IO ObsTree) ->
+    (env -> r) ->
+    (env -> r) ->
+    Int ->
+    env ->
+    IO String
+runObsSeededLoop cfg mbBase checkGuard mkEnvGen shrinkEnv showEnv approxR evalLhs evalRhs probeNum candEnv = do
+    verdict <-
+        evalObsVerdictWithSeed
+            cfg
+            (Just (probeNum, candEnv))
+            mbBase
+            checkGuard
+            mkEnvGen
+            shrinkEnv
+            approxR
+            evalLhs
+            evalRhs
+    pure $ case verdict of
+        Verified -> "PASS"
+        Inconclusive reason -> "INCONCLUSIVE:" ++ show reason
+        Refuted sampleNum shrunkSteps minEnv minL minR ->
+            formatRefuted showEnv "lhs" "rhs" sampleNum shrunkSteps minEnv minL minR
+
 -- | Execute the bounded projection-equality test loop for 'ObsEqOn'.
 runObsOnLoop ::
     forall env a rep.
@@ -1573,6 +1656,42 @@ runObsOnLoop cfg mbBase checkGuard mkEnvGen shrinkEnv showEnv approxRep proj eva
     verdict <-
         evalObsVerdictFull
             cfg
+            mbBase
+            checkGuard
+            mkEnvGen
+            shrinkEnv
+            approxRep
+            (proj . evalLhs)
+            (proj . evalRhs)
+    pure $ case verdict of
+        Verified -> "PASS"
+        Inconclusive reason -> "INCONCLUSIVE:" ++ show reason
+        Refuted sampleNum shrunkSteps minEnv minL minR ->
+            formatRefuted showEnv "proj lhs" "proj rhs" sampleNum shrunkSteps minEnv minL minR
+
+{- | Confirm and shrink a priority candidate counterexample for 'ObsEqOn'
+before falling back to the standard 'runObsOnLoop' schedule.
+-}
+runObsOnSeededLoop ::
+    forall env a rep.
+    ObsConfig ->
+    Maybe (Int -> Gen env) ->
+    (env -> IO GuardResult) ->
+    (Int -> Gen env) ->
+    (env -> [env]) ->
+    (env -> String) ->
+    (Int -> rep -> IO ObsTree) ->
+    (a -> rep) ->
+    (env -> a) ->
+    (env -> a) ->
+    Int ->
+    env ->
+    IO String
+runObsOnSeededLoop cfg mbBase checkGuard mkEnvGen shrinkEnv showEnv approxRep proj evalLhs evalRhs probeNum candEnv = do
+    verdict <-
+        evalObsVerdictWithSeed
+            cfg
+            (Just (probeNum, candEnv))
             mbBase
             checkGuard
             mkEnvGen

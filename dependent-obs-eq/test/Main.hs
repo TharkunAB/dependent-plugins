@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE GADTs #-}
@@ -54,9 +55,13 @@ import Dependent.ObsEq (
  )
 import Dependent.Plugin.ObsEq (
     DischargePolicy (..),
+    EvalBackend (..),
     PluginOpts (..),
     parsePluginOpts,
  )
+#ifdef DEPENDENT_OBS_EQ_GPU
+import GpuBatchTests (runGpuBatchTests)
+#endif
 import GHC.Generics (Generic)
 
 import DeferredNegatives (
@@ -601,9 +606,21 @@ main = do
                     { poConfig = (setTests 42 defaultObsConfig)
                     , poPolicy = RefuteOnly
                     , poWarnAssume = False
+                    , poBackend = BackendBytecode
+                    , poGpuProbes = 16384
                     }
             && obsApproxDepth defaultObsConfig == 100
             && obsPartialPct (setPartialPct 0 defaultObsConfig) == obsPartialPct totalObsConfig
         )
+#ifdef DEPENDENT_OBS_EQ_GPU
+    runGpuBatchTests
+#else
+    assert
+        "parsePluginOpts rejects gpu-batch under -f-gpu"
+        ( case parsePluginOpts ["gpu-batch"] of
+            Left _ -> True
+            Right _ -> False
+        )
+#endif
 
     putStrLn "dependent-obs-eq-test: OK"

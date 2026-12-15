@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE LambdaCase #-}
 
 {- |
@@ -11,7 +12,8 @@ three-valued Kleene approximation ('ObsTree') over total and partial
 ('ObsBottom') inputs, normalizes algebraic Givens via constructive
 Knuth-Bendix completion, refutes false equalities with shrunk
 counterexamples, and discharges explicit observational witnesses ('ObsEq',
-'ObsEqOn', 'ObsEqBy').
+'ObsEqOn', 'ObsEqBy'). When built with @-f+gpu@, also supports an opt-in
+GPU/AVX-512 batch falsification backend via @dependent-gpu@.
 
 Credit: Based on the observational-equivalence / QuickCheck @TcPlugin@ idea
 proposed by Jules (\@analytichegel).
@@ -19,7 +21,9 @@ proposed by Jules (\@analytichegel).
 module Dependent.Plugin.ObsEq (
     plugin,
     DischargePolicy (..),
+    EvalBackend (..),
     PluginOpts (..),
+    defaultPluginOpts,
     parsePluginOpts,
 ) where
 
@@ -50,6 +54,23 @@ import Dependent.Plugin.ObsEq.Rewrite (
     normalizeTypeKB,
     proveGoalConstructively,
  )
+#ifdef DEPENDENT_OBS_EQ_GPU
+import Dependent.Plugin.ObsEq.GpuBatch (
+    CompiledGpuGoal (..),
+    CoreParamInfo (..),
+    GoIBackend (..),
+    GpuBatchConfig (..),
+    GpuBatchOutcome (..),
+    GpuBatchStats (..),
+    GpuBatchWorker,
+    buildProbeEnvCoreExpr,
+    defaultGpuBatchConfig,
+    runOnGpuBatchWorker,
+    shutdownGpuBatchWorker,
+    startGpuBatchWorker,
+    translateGoalToFProg,
+ )
+#endif
 
 import GHC.Builtin.Modules (mkInteractiveModule)
 import GHC.ByteCode.Serialize qualified as ByteCode
@@ -235,21 +256,52 @@ data DischargePolicy
     | ImplicitAssume
     deriving (Eq, Ord, Show)
 
+{- | Execution backend controlling whether open goals evaluate via the standard
+GHCi bytecode Kleene loop ('BackendBytecode') or through the opt-in
+GPU/AVX-512 GoI batch falsifier (requires building with @-f+gpu@).
+-}
+data EvalBackend
+    = -- | Standard GHCi bytecode Kleene evaluator (default).
+      BackendBytecode
+    | -- | Opt-in GoI batch falsifier choosing the fastest available native backend.
+      BackendGpuAuto
+    | -- | Opt-in GoI batch falsifier pinned to NVIDIA CUDA.
+      BackendGpuCUDA
+    | -- | Opt-in GoI batch falsifier pinned to x86-64 AVX-512 + OpenMP.
+      BackendGpuAVX512
+    | -- | Opt-in GoI batch falsifier pinned to the pure Haskell INet CPU reducer.
+      BackendGpuCPU
+    deriving (Eq, Ord, Show)
+
 -- | Parsed command-line options for @Dependent.Plugin.ObsEq@.
 data PluginOpts = PluginOpts
     { poConfig :: !ObsConfig
     , poPolicy :: !DischargePolicy
     , poWarnAssume :: !Bool
+    , poBackend :: !EvalBackend
+    , poGpuProbes :: !Natural
     }
     deriving (Eq, Show)
 
+-- | Default plugin options: 'defaultObsConfig', 'ExplicitOnly', and 'BackendBytecode'.
 defaultPluginOpts :: PluginOpts
 defaultPluginOpts =
     PluginOpts
         { poConfig = defaultObsConfig
         , poPolicy = ExplicitOnly
         , poWarnAssume = False
+        , poBackend = BackendBytecode
+        , poGpuProbes = 16384
         }
+
+setGpuBackendOpt :: PluginOpts -> EvalBackend -> Either String PluginOpts
+#ifdef DEPENDENT_OBS_EQ_GPU
+setGpuBackendOpt st bk = Right st{poBackend = bk}
+#else
+setGpuBackendOpt st BackendBytecode = Right st{poBackend = BackendBytecode}
+setGpuBackendOpt _ _ =
+    Left "Dependent.Plugin.ObsEq: GPU batch backend requires building dependent-obs-eq with -f+gpu"
+#endif
 
 -- | Parse @-fplugin-opt=Dependent.Plugin.ObsEq:...@ flags.
 parsePluginOpts :: [CommandLineOption] -> Either String PluginOpts
@@ -282,6 +334,19 @@ parsePluginOpts rawOpts =
             Right st{poPolicy = ImplicitAssume}
         | opt == "warn-assume" =
             Right st{poWarnAssume = True}
+        | opt == "gpu" || opt == "gpu-batch" || opt == "backend=auto" =
+            setGpuBackendOpt st BackendGpuAuto
+        | opt == "backend=bytecode" =
+            setGpuBackendOpt st BackendBytecode
+        | opt == "backend=cuda" =
+            setGpuBackendOpt st BackendGpuCUDA
+        | opt == "backend=avx512" =
+            setGpuBackendOpt st BackendGpuAVX512
+        | opt == "backend=cpu" =
+            setGpuBackendOpt st BackendGpuCPU
+        | Just v <- stripKey "gpu-probes=" opt = do
+            n <- readNatOpt "gpu-probes" v
+            Right st{poGpuProbes = max 1 (min 65536 n)}
         | Just v <- stripKey "tests=" opt = do
             n <- readNatOpt "tests" v
             Right st{poConfig = (poConfig st){obsTests = max 1 n}}
@@ -319,12 +384,34 @@ plugin =
                     , tcPluginSolve = solveObsEq
                     , tcPluginRewrite = \_ -> emptyUFM
                     , tcPluginPostTc = \_ -> pure ()
-                    , tcPluginShutdown = \_ -> pure ()
+                    , tcPluginShutdown = shutdownPluginState
                     }
         , pluginRecompile = flagRecompile
         }
 
 type VerdictCacheKey = (ObsConfig, Int)
+
+#ifdef DEPENDENT_OBS_EQ_GPU
+type GpuWorkerSlot = IORef (Maybe (Either String GpuBatchWorker))
+
+initGpuWorkerSlot :: TcPluginM GpuWorkerSlot
+initGpuWorkerSlot = tcPluginIO (newIORef Nothing)
+
+shutdownGpuWorkerSlot :: GpuWorkerSlot -> IO ()
+shutdownGpuWorkerSlot ref = do
+    mb <- readIORef ref
+    case mb of
+        Just (Right w) -> shutdownGpuBatchWorker w
+        _ -> pure ()
+#else
+type GpuWorkerSlot = ()
+
+initGpuWorkerSlot :: TcPluginM GpuWorkerSlot
+initGpuWorkerSlot = pure ()
+
+shutdownGpuWorkerSlot :: GpuWorkerSlot -> IO ()
+shutdownGpuWorkerSlot () = pure ()
+#endif
 
 data PluginState = PluginState
     { psOpts :: !PluginOpts
@@ -334,6 +421,7 @@ data PluginState = PluginState
     , psDesugarCache :: !(IORef (Maybe (Module, Int, Int, NameEnv (Id, CoreExpr))))
     , psVerdictCache :: !(IORef (Map.Map VerdictCacheKey (TypeMap (TypeMap ObsCheckOutcome))))
     , psSideCache :: !(IORef (Map.Map ObsConfig (TypeMap [Word64])))
+    , psGpuWorker :: !GpuWorkerSlot
     }
 
 data CachedObsEnv = CachedObsEnv
@@ -367,7 +455,9 @@ data CachedObsEnv = CachedObsEnv
     , ceAdtApproxId :: !Id
     , ceAdtShowId :: !Id
     , ceRunLoopId :: !Id
+    , ceRunSeededLoopId :: !Id
     , ceRunOnLoopId :: !Id
+    , ceRunOnSeededLoopId :: !Id
     , ceRunByLoopId :: !Id
     , ceEvalSideFpId :: !Id
     , ceNoBaselineId :: !Id
@@ -400,6 +490,7 @@ initPluginState rawOpts = do
     dsRef <- tcPluginIO (newIORef Nothing)
     vcRef <- tcPluginIO (newIORef Map.empty)
     scRef <- tcPluginIO (newIORef Map.empty)
+    gpuRef <- initGpuWorkerSlot
     pure
         PluginState
             { psOpts = parsedOpts
@@ -409,7 +500,11 @@ initPluginState rawOpts = do
             , psDesugarCache = dsRef
             , psVerdictCache = vcRef
             , psSideCache = scRef
+            , psGpuWorker = gpuRef
             }
+
+shutdownPluginState :: PluginState -> IO ()
+shutdownPluginState st = shutdownGpuWorkerSlot (psGpuWorker st)
 
 getCachedObsEnv :: PluginState -> TcPluginM (Maybe CachedObsEnv)
 getCachedObsEnv st = do
@@ -456,7 +551,9 @@ getCachedObsEnv st = do
                         adtApproxId <- lookupOrig domMod (mkVarOcc "adtApprox") >>= tcLookupId
                         adtShowId <- lookupOrig domMod (mkVarOcc "adtShow") >>= tcLookupId
                         runLoopId <- lookupOrig domMod (mkVarOcc "runObsTestLoop") >>= tcLookupId
+                        runSeededLoopId <- lookupOrig domMod (mkVarOcc "runObsSeededLoop") >>= tcLookupId
                         runOnLoopId <- lookupOrig domMod (mkVarOcc "runObsOnLoop") >>= tcLookupId
+                        runOnSeededLoopId <- lookupOrig domMod (mkVarOcc "runObsOnSeededLoop") >>= tcLookupId
                         runByLoopId <- lookupOrig domMod (mkVarOcc "runObsByLoop") >>= tcLookupId
                         evalSideFpId <- lookupOrig domMod (mkVarOcc "evalSideFingerprints") >>= tcLookupId
                         noBaselineId <- lookupOrig domMod (mkVarOcc "obsNoBaseline") >>= tcLookupId
@@ -509,7 +606,9 @@ getCachedObsEnv st = do
                                 , ceAdtApproxId = adtApproxId
                                 , ceAdtShowId = adtShowId
                                 , ceRunLoopId = runLoopId
+                                , ceRunSeededLoopId = runSeededLoopId
                                 , ceRunOnLoopId = runOnLoopId
+                                , ceRunOnSeededLoopId = runOnSeededLoopId
                                 , ceRunByLoopId = runByLoopId
                                 , ceEvalSideFpId = evalSideFpId
                                 , ceNoBaselineId = noBaselineId
@@ -880,32 +979,74 @@ prepareGoal st cenv evBindsVar kbEnv allGuards adtCacheRef goal = do
                                     res <- applyVerdictToGoal st cenv goal locSpan speculative usedGivenCos cachedOutcome
                                     pure (PreparedDone res)
                                 Nothing -> do
-                                    mbBuilt <-
-                                        unsafeTcPluginTcM $
-                                            buildGoalBcoTask st cenv adtCacheRef parsedCfg activeGuards flvSub (cgKind goal) lhsSub rhsSub
-                                    case mbBuilt of
-                                        Nothing -> pure (PreparedDone (Right Nothing))
-                                        Just (batchIo, hasPolyDict, needSideProbes) ->
-                                            let cacheInfo =
-                                                    if canCache
-                                                        then Just (cacheKey, canonVars, lhsSub, rhsSub)
-                                                        else Nothing
-                                                sideInfo =
-                                                    if needSideProbes && canCache
-                                                        then Just (cfg, canonVars, lhsSub, rhsSub)
-                                                        else Nothing
-                                             in pure $
-                                                    PreparedTask
-                                                        PreparedBcoTask
-                                                            { pbtGoal = goal
-                                                            , pbtLocSpan = locSpan
-                                                            , pbtSpeculative = speculative
-                                                            , pbtUsedGivenCos = usedGivenCos
-                                                            , pbtHasPolyDict = hasPolyDict
-                                                            , pbtCacheInfo = cacheInfo
-                                                            , pbtSideProbeInfo = sideInfo
-                                                            , pbtBatchIo = batchIo
-                                                            }
+                                    let prepareBcoTask mbSeeded = do
+                                            mbBuilt <-
+                                                unsafeTcPluginTcM $
+                                                    buildGoalBcoTask st cenv adtCacheRef mbSeeded parsedCfg activeGuards flvSub (cgKind goal) lhsSub rhsSub
+                                            case mbBuilt of
+                                                Nothing -> pure (PreparedDone (Right Nothing))
+                                                Just (batchIo, hasPolyDict, needSideProbes) ->
+                                                    let cacheInfo =
+                                                            if canCache
+                                                                then Just (cacheKey, canonVars, lhsSub, rhsSub)
+                                                                else Nothing
+                                                        sideInfo =
+                                                            if needSideProbes && canCache
+                                                                then Just (cfg, canonVars, lhsSub, rhsSub)
+                                                                else Nothing
+                                                     in pure $
+                                                            PreparedTask
+                                                                PreparedBcoTask
+                                                                    { pbtGoal = goal
+                                                                    , pbtLocSpan = locSpan
+                                                                    , pbtSpeculative = speculative
+                                                                    , pbtUsedGivenCos = usedGivenCos
+                                                                    , pbtHasPolyDict = hasPolyDict
+                                                                    , pbtCacheInfo = cacheInfo
+                                                                    , pbtSideProbeInfo = sideInfo
+                                                                    , pbtBatchIo = batchIo
+                                                                    }
+                                    gpuStep <-
+                                        if poBackend (psOpts st) /= BackendBytecode
+                                            && not speculative
+                                            && not hasDomainOverrides
+                                            && null activeGuards
+                                            then
+                                                unsafeTcPluginTcM $
+                                                    tryGpuBatchForGoal st cenv evBindsVar parsedCfg flvSub (cgKind goal) lhsSub rhsSub
+                                            else pure (GpuStepFallback "")
+                                    case gpuStep of
+                                        GpuStepVerified bkName nProbes devMs -> do
+                                            tcPluginTrace
+                                                "dependent-obs-eq: gpu-batch verified"
+                                                ( hsep
+                                                    [ ppr (ctPred ct)
+                                                    , text ("backend=" ++ bkName)
+                                                    , text ("probes=" ++ show nProbes)
+                                                    , text ("devMs=" ++ show devMs)
+                                                    ]
+                                                )
+                                            when canCache $
+                                                storeCachedVerdict st cacheKey canonVars lhsSub rhsSub ObsCheckVerified
+                                            res <- applyVerdictToGoal st cenv goal locSpan speculative usedGivenCos ObsCheckVerified
+                                            pure (PreparedDone res)
+                                        GpuStepCandidate probeNum candEnvExpr bkName devMs -> do
+                                            tcPluginTrace
+                                                "dependent-obs-eq: gpu-batch counterexample"
+                                                ( hsep
+                                                    [ ppr (ctPred ct)
+                                                    , text ("probe=" ++ show probeNum)
+                                                    , text ("backend=" ++ bkName)
+                                                    , text ("devMs=" ++ show devMs)
+                                                    ]
+                                                )
+                                            prepareBcoTask (Just (probeNum, candEnvExpr))
+                                        GpuStepFallback reason -> do
+                                            when (not (null reason)) $
+                                                tcPluginTrace
+                                                    "dependent-obs-eq: gpu-batch fallback"
+                                                    (ppr (ctPred ct) <+> text ":" <+> text reason)
+                                            prepareBcoTask Nothing
   where
     goalFlavor BareNominalGoal{} = FlavorValue
     goalFlavor ExplicitDictGoal{cgFlavor = f} = f
@@ -1618,10 +1759,167 @@ data VarSamplingSpec = VarSamplingSpec
     , vssIsOverridden :: !Bool
     }
 
+data GpuStepResult
+    = GpuStepFallback !String
+    | GpuStepVerified !String !Int !Double
+    | GpuStepCandidate !Int !CoreExpr !String !Double
+
+tryGpuBatchForGoal ::
+    PluginState ->
+    CachedObsEnv ->
+    EvBindsVar ->
+    ParsedObsConfig ->
+    GoalFlavor ->
+    Kind ->
+    Type ->
+    Type ->
+    TcM GpuStepResult
+#ifdef DEPENDENT_OBS_EQ_GPU
+tryGpuBatchForGoal st cenv evBindsVar parsedCfg flv0 domKind0 lhs0 rhs0 =
+    case evalBackendToGoI (poBackend (psOpts st)) of
+        Nothing -> pure (GpuStepFallback "")
+        Just reqBk -> do
+            instEnvs <- tcGetInstEnvs
+            let cfg = pocScalar parsedCfg
+                extraTys0 = case flv0 of
+                    FlavorValue -> []
+                    FlavorProj repK pTy -> [repK, pTy]
+                    FlavorRel rTy -> [rTy]
+                rawFree = collectFreeTermAndTyVars (domKind0 : lhs0 : rhs0 : extraTys0)
+                typeSkolems = [tv | tv <- rawFree, isTyVar tv, tcIsLiftedTypeKind (tyVarKind tv)]
+                hkSkolems = [tv | tv <- rawFree, isTyVar tv, isUnaryTypeConKind (tyVarKind tv)]
+            if not (null typeSkolems && null hkSkolems)
+                then pure (GpuStepFallback "polymorphic type variable")
+                else do
+                    let valVars =
+                            [ (v, vk)
+                            | v <- collectFreeTermAndTyVars (lhs0 : rhs0 : extraTys0)
+                            , let vk = if isTyVar v then tyVarKind v else varType v
+                            , not (tcIsLiftedTypeKind vk)
+                            , tcIsLiftedTypeKind (typeKind vk)
+                            ]
+                        flavorOk = case flv0 of
+                            FlavorValue -> True
+                            FlavorProj repK _ -> noFreeVarsOfType repK && isTyFamFree repK
+                            FlavorRel _ -> False
+                    if not (flavorOk && noFreeVarsOfType domKind0 && isTyFamFree domKind0 && all (noFreeVarsOfType . snd) valVars && all (isTyFamFree . snd) valVars)
+                        then pure (GpuStepFallback "non-closed kind or unsupported flavor")
+                        else do
+                            (mbPolyClass, _) <-
+                                detectPolyClassConstraint instEnvs (mkTyConTy (ceOrderingTc cenv)) emptyVarSet (domKind0 : lhs0 : rhs0 : extraTys0)
+                            case mbPolyClass of
+                                Just p -> pure (GpuStepFallback ("polymorphic class constraint: " ++ p))
+                                Nothing -> do
+                                    paramIds <- forM (zip ([1 :: Int ..]) valVars) $ \(idx, (v, domTy)) -> do
+                                        u <- newUnique
+                                        let occ = mkVarOcc ("obs_arg_" ++ show idx ++ "_" ++ getOccString v)
+                                        pure (v, domTy, mkSysLocal (fsLit (occNameString occ)) u ManyTy domTy)
+                                    let varEnv = listToUFM [(origV, pid) | (origV, _, pid) <- paramIds]
+                                    mbLhsCore <- reifyTypeToCore cenv varEnv lhs0
+                                    mbRhsCore <- reifyTypeToCore cenv varEnv rhs0
+                                    mbEndpoints <- case (mbLhsCore, mbRhsCore, flv0) of
+                                        (Just lhsCore, Just rhsCore, FlavorValue)
+                                            | exprType lhsCore `tcEqType` domKind0 && exprType rhsCore `tcEqType` domKind0 ->
+                                                pure (Just (domKind0, lhsCore, rhsCore))
+                                        (Just lhsCore, Just rhsCore, FlavorProj repKind projTy)
+                                            | exprType lhsCore `tcEqType` domKind0 && exprType rhsCore `tcEqType` domKind0 -> do
+                                                mbProj <- reifyTypeToCore cenv varEnv projTy
+                                                pure $ case mbProj of
+                                                    Just projCore
+                                                        | Just (_, _, _, pDom, pRep) <- splitFunTy_maybe (exprType projCore)
+                                                        , pDom `tcEqType` domKind0 && pRep `tcEqType` repKind ->
+                                                            Just (repKind, App projCore lhsCore, App projCore rhsCore)
+                                                    _ -> Nothing
+                                        _ -> pure Nothing
+                                    case mbEndpoints of
+                                        Nothing -> pure (GpuStepFallback "reification to Core failed")
+                                        Just (checkKind, checkLhs, checkRhs) -> do
+                                            gblEnv <- getGblEnv
+                                            localDefs <- getCachedModuleDefs st evBindsVar gblEnv
+                                            case translateGoalToFProg localDefs paramIds checkKind checkLhs checkRhs of
+                                                Left reason -> pure (GpuStepFallback reason)
+                                                Right compiled -> do
+                                                    eWorker <- getOrStartGpuWorker st reqBk
+                                                    case eWorker of
+                                                        Left err -> pure (GpuStepFallback ("worker init failed: " ++ err))
+                                                        Right worker -> do
+                                                            let reqProbes = fromIntegral (max (obsTests cfg) (poGpuProbes (psOpts st)))
+                                                                gpuCfg =
+                                                                    defaultGpuBatchConfig
+                                                                        { gbcBackend = reqBk
+                                                                        , gbcProbes = max 1 (min 65536 reqProbes)
+                                                                        , gbcSeed = fromIntegral (obsSeed cfg)
+                                                                        , gbcMaxSize = fromIntegral (obsMaxSize cfg)
+                                                                        , gbcMaxSupersteps = max 4096 (fromIntegral (obsApproxDepth cfg) * 32)
+                                                                        , gbcSuperopt = True
+                                                                        }
+                                                            eOutcome <-
+                                                                liftIO $
+                                                                    runOnGpuBatchWorker
+                                                                        worker
+                                                                        gpuCfg
+                                                                        (map cpiKind (cggParams compiled))
+                                                                        (cggProg compiled)
+                                                            case eOutcome of
+                                                                Left err -> pure (GpuStepFallback ("worker error: " ++ err))
+                                                                Right (GpuBatchInconclusive reason _) ->
+                                                                    pure (GpuStepFallback ("inconclusive: " ++ reason))
+                                                                Right (GpuBatchPassed stats) ->
+                                                                    if obsPartialPct cfg == 0
+                                                                        && cggExactBitSemantics compiled
+                                                                        && gbsProbes stats >= fromIntegral (obsTests cfg)
+                                                                        then
+                                                                            pure
+                                                                                ( GpuStepVerified
+                                                                                    (show (gbsBackend stats))
+                                                                                    (gbsProbes stats)
+                                                                                    (gbsDeviceMs stats)
+                                                                                )
+                                                                        else
+                                                                            pure
+                                                                                ( GpuStepFallback
+                                                                                    ( if obsPartialPct cfg > 0
+                                                                                        then "total probes passed; continuing to bytecode for partial ObsBottom checks"
+                                                                                        else "32-bit Int probes passed; continuing to bytecode for 64-bit host verification"
+                                                                                    )
+                                                                                )
+                                                                Right (GpuBatchCounterexample probeIdx probeVals stats) -> do
+                                                                    dflags <- getDynFlags
+                                                                    let plat = targetPlatform dflags
+                                                                    pure $ case buildProbeEnvCoreExpr plat (cggParams compiled) probeVals of
+                                                                        Just candEnvExpr ->
+                                                                            GpuStepCandidate
+                                                                                (probeIdx + 1)
+                                                                                candEnvExpr
+                                                                                (show (gbsBackend stats))
+                                                                                (gbsDeviceMs stats)
+                                                                        Nothing -> GpuStepFallback "failed to materialize counterexample CoreExpr"
+
+evalBackendToGoI :: EvalBackend -> Maybe GoIBackend
+evalBackendToGoI BackendBytecode = Nothing
+evalBackendToGoI BackendGpuAuto = Just Auto
+evalBackendToGoI BackendGpuCUDA = Just CUDA
+evalBackendToGoI BackendGpuAVX512 = Just AVX512
+evalBackendToGoI BackendGpuCPU = Just CPU
+
+getOrStartGpuWorker :: PluginState -> GoIBackend -> TcM (Either String GpuBatchWorker)
+getOrStartGpuWorker st reqBk = do
+    mb <- liftIO (readIORef (psGpuWorker st))
+    case mb of
+        Just existing -> pure existing
+        Nothing -> do
+            res <- liftIO (startGpuBatchWorker reqBk)
+            liftIO (writeIORef (psGpuWorker st) (Just res))
+            pure res
+#else
+tryGpuBatchForGoal _ _ _ _ _ _ _ _ = pure (GpuStepFallback "")
+#endif
+
 buildGoalBcoTask ::
     PluginState ->
     CachedObsEnv ->
     IORef AdtCache ->
+    Maybe (Int, CoreExpr) ->
     ParsedObsConfig ->
     [TestableGuard] ->
     GoalFlavor ->
@@ -1629,7 +1927,7 @@ buildGoalBcoTask ::
     Type ->
     Type ->
     TcM (Maybe (CoreExpr, Maybe String, Bool))
-buildGoalBcoTask st cenv adtCacheRef parsedCfg activeGuards flv0 domKind0 lhs0 rhs0 = do
+buildGoalBcoTask st cenv adtCacheRef mbSeeded parsedCfg activeGuards flv0 domKind0 lhs0 rhs0 = do
     instEnvs <- tcGetInstEnvs
     let cfg = pocScalar parsedCfg
         extraTys0 = flavorExtraTypes flv0 ++ concat [[tgKind g, tgLhs g, tgRhs g] | g <- activeGuards]
@@ -1733,21 +2031,43 @@ buildGoalBcoTask st cenv adtCacheRef parsedCfg activeGuards flv0 domKind0 lhs0 r
                                         case mbResOps of
                                             Nothing -> pure Nothing
                                             Just resOps -> do
-                                                let loopCall =
-                                                        mkCoreApps
-                                                            (Var (ceRunLoopId cenv))
-                                                            [ Type envTy
-                                                            , Type domKind
-                                                            , cfgExpr
-                                                            , mbBaseExpr
-                                                            , guardExpr
-                                                            , envGenExpr
-                                                            , envShrinkExpr
-                                                            , envShowExpr
-                                                            , doApprox resOps
-                                                            , evalLhsFn
-                                                            , evalRhsFn
-                                                            ]
+                                                dflags <- getDynFlags
+                                                let plat = targetPlatform dflags
+                                                    loopCall =
+                                                        case mbSeeded of
+                                                            Just (probeNum, candEnvExpr)
+                                                                | exprType candEnvExpr `tcEqType` envTy ->
+                                                                    mkCoreApps
+                                                                        (Var (ceRunSeededLoopId cenv))
+                                                                        [ Type envTy
+                                                                        , Type domKind
+                                                                        , cfgExpr
+                                                                        , mbBaseExpr
+                                                                        , guardExpr
+                                                                        , envGenExpr
+                                                                        , envShrinkExpr
+                                                                        , envShowExpr
+                                                                        , doApprox resOps
+                                                                        , evalLhsFn
+                                                                        , evalRhsFn
+                                                                        , mkIntExpr plat (toInteger probeNum)
+                                                                        , candEnvExpr
+                                                                        ]
+                                                            _ ->
+                                                                mkCoreApps
+                                                                    (Var (ceRunLoopId cenv))
+                                                                    [ Type envTy
+                                                                    , Type domKind
+                                                                    , cfgExpr
+                                                                    , mbBaseExpr
+                                                                    , guardExpr
+                                                                    , envGenExpr
+                                                                    , envShrinkExpr
+                                                                    , envShowExpr
+                                                                    , doApprox resOps
+                                                                    , evalLhsFn
+                                                                    , evalRhsFn
+                                                                    ]
                                                 scMap <- liftIO (readIORef (psSideCache st))
                                                 let cmEnv = extendCMEs emptyCME (map fst valVars)
                                                     sideMap = Map.findWithDefault emptyTypeMap cfg scMap
@@ -1780,23 +2100,47 @@ buildGoalBcoTask st cenv adtCacheRef parsedCfg activeGuards flv0 domKind0 lhs0 r
                                             (Just repOps, Just projCore)
                                                 | Just (_, _, _, pDom, pRep) <- splitFunTy_maybe (exprType projCore)
                                                 , pDom `tcEqType` domKind && pRep `tcEqType` repKind -> do
-                                                    let loopCall =
-                                                            mkCoreApps
-                                                                (Var (ceRunOnLoopId cenv))
-                                                                [ Type envTy
-                                                                , Type domKind
-                                                                , Type repKind
-                                                                , cfgExpr
-                                                                , mbBaseExpr
-                                                                , guardExpr
-                                                                , envGenExpr
-                                                                , envShrinkExpr
-                                                                , envShowExpr
-                                                                , doApprox repOps
-                                                                , projCore
-                                                                , evalLhsFn
-                                                                , evalRhsFn
-                                                                ]
+                                                    dflags <- getDynFlags
+                                                    let plat = targetPlatform dflags
+                                                        loopCall =
+                                                            case mbSeeded of
+                                                                Just (probeNum, candEnvExpr)
+                                                                    | exprType candEnvExpr `tcEqType` envTy ->
+                                                                        mkCoreApps
+                                                                            (Var (ceRunOnSeededLoopId cenv))
+                                                                            [ Type envTy
+                                                                            , Type domKind
+                                                                            , Type repKind
+                                                                            , cfgExpr
+                                                                            , mbBaseExpr
+                                                                            , guardExpr
+                                                                            , envGenExpr
+                                                                            , envShrinkExpr
+                                                                            , envShowExpr
+                                                                            , doApprox repOps
+                                                                            , projCore
+                                                                            , evalLhsFn
+                                                                            , evalRhsFn
+                                                                            , mkIntExpr plat (toInteger probeNum)
+                                                                            , candEnvExpr
+                                                                            ]
+                                                                _ ->
+                                                                    mkCoreApps
+                                                                        (Var (ceRunOnLoopId cenv))
+                                                                        [ Type envTy
+                                                                        , Type domKind
+                                                                        , Type repKind
+                                                                        , cfgExpr
+                                                                        , mbBaseExpr
+                                                                        , guardExpr
+                                                                        , envGenExpr
+                                                                        , envShrinkExpr
+                                                                        , envShowExpr
+                                                                        , doApprox repOps
+                                                                        , projCore
+                                                                        , evalLhsFn
+                                                                        , evalRhsFn
+                                                                        ]
                                                     pure (Just (loopCall, hasPolyDict, False))
                                             _ -> pure Nothing
                                     FlavorRel relTy -> do
@@ -2491,6 +2835,10 @@ reifyTypeToCore cenv varEnv = go
                 | typeKind ty `tcEqType` intTy -> do
                     dflags <- getDynFlags
                     pure (Just (mkIntExpr (targetPlatform dflags) n))
+                | Just (tc, []) <- splitTyConApp_maybe (coreFullView (typeKind ty))
+                , getOccString (tyConName tc) == "Word32"
+                , Just dc <- tyConSingleDataCon_maybe tc ->
+                    pure (Just (App (Var (dataConWorkId dc)) (Lit (mkLitWord32Wrap n))))
                 | otherwise -> pure Nothing
             LitTy (CharTyLit c) ->
                 pure (Just (mkCharExpr c))

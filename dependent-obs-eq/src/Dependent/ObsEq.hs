@@ -105,7 +105,9 @@ module Dependent.ObsEq (
     AdtObsDict (..),
     mkAdtObsDict,
     runObsTestLoop,
+    runObsSeededLoop,
     runObsOnLoop,
+    runObsOnSeededLoop,
     runObsByLoop,
 ) where
 
@@ -150,6 +152,8 @@ import Dependent.ObsEq.Domain (
     runGenAt,
     runObsByLoop,
     runObsOnLoop,
+    runObsOnSeededLoop,
+    runObsSeededLoop,
     runObsTestLoop,
     sized,
     splitSeed,

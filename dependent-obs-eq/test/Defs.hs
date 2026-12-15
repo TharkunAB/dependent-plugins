@@ -2,7 +2,7 @@
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ListTuplePuns #-}
-{-# OPTIONS_GHC -fno-omit-yields #-}
+{-# OPTIONS_GHC -dynamic-too -fno-omit-yields #-}
 
 module Defs (
     Nat (..),
@@ -24,6 +24,11 @@ module Defs (
     nearMissNat6 (..),
     nearMissNat15,
     nearMissInt15,
+    subtleBugWord32,
+    subtleBugInt,
+    zeroWord32,
+    word32XorSelf,
+    word32AddComm,
     Vec (..),
     vToList (..),
     Color (..),
@@ -43,6 +48,8 @@ module Defs (
     evenNatDomain,
 ) where
 
+import Data.Bits (xor)
+import Data.Word (Word32)
 import Dependent.ObsEq (ObsDomain, ObsGen, domainVia)
 import GHC.Generics (Generic)
 
@@ -169,6 +176,32 @@ nearMissInt15 :: Int -> Int
 nearMissInt15 n
     | n >= (-14) && n <= 14 = n
     | otherwise = 0
+
+-- | Agrees with identity everywhere except @x == 12345@.
+subtleBugWord32 :: Word32 -> Word32
+subtleBugWord32 x
+    | x == 12345 = 0
+    | otherwise = x
+
+-- | Agrees with identity everywhere except @n == 5000@.
+subtleBugInt :: Int -> Int
+subtleBugInt n
+    | n == 5000 = 0
+    | otherwise = n
+
+-- | Constant @0 :: Word32@ for Dependent Haskell type-level equations.
+zeroWord32 :: Word32
+zeroWord32 = 0
+
+-- | Always evaluates to @0@ via 32-bit wrapping arithmetic and @xor@.
+word32XorSelf :: Word32 -> Word32
+word32XorSelf x =
+    let y = x * 3 + 5
+     in y `xor` y
+
+-- | Wrapping 32-bit addition.
+word32AddComm :: Word32 -> Word32 -> Word32
+word32AddComm x y = x + y
 
 -- ---------------------------------------------------------------------------
 -- Length-Indexed Vectors

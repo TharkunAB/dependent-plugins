@@ -8,7 +8,7 @@ Based on the observational-equivalence / QuickCheck `TcPlugin` idea proposed by 
 
 ## Installation
 
-`dependent-obs-eq` is published on [`dependent.head.hackage`](https://cdn.tharkun.se/dependent-hackage/) for Dependent Haskell (`ghc-10.1`). Add `head.hackage.ghc.haskell.org` and `dependent.head.hackage` to `cabal.project`:
+`dependent-obs-eq` is published on [`dependent.head.hackage`](https://dh-hackage.tharkun.se/) for Dependent Haskell (`ghc-10.1`). Add `head.hackage.ghc.haskell.org` and `dependent.head.hackage` to `cabal.project`:
 
 ```cabal
 repository head.hackage.ghc.haskell.org
@@ -21,7 +21,7 @@ repository head.hackage.ghc.haskell.org
     7541f32a4ccca4f97aea3b22f5e593ba2c0267546016b992dfadcd2fe944e55d
 
 repository dependent.head.hackage
-  url: https://cdn.tharkun.se/dependent-hackage/
+  url: https://dh-hackage.tharkun.se/
   secure: True
   key-threshold: 3
   root-keys:
@@ -484,5 +484,35 @@ Module-wide defaults and discharge policies can also be set via `-fplugin-opt=De
 | `seed=K` | `0` | Deterministic starting PRNG seed |
 | `policy=refute-only\|explicit\|assume` | `explicit` | Constructive KBO proofs and counterexample refutation only (`refute-only`), also discharge explicit witnesses (`explicit`), or also discharge bare nominal equalities (`assume`) |
 | `warn-assume` | off | Emit a diagnostic note when `policy=assume` discharges a bare nominal equality |
+| `gpu` / `gpu-batch` | off | Enable the opt-in GPU/AVX-512 batch falsifier with automatic backend selection (requires `-f+gpu`) |
+| `backend=bytecode\|auto\|cuda\|avx512\|cpu` | `bytecode` | Select standard GHCi bytecode evaluation or a specific GoI batch backend (`auto`, `cuda`, `avx512`, `cpu`; requires `-f+gpu`) |
+| `gpu-probes=N` | `16384` | Number of probes per GPU/AVX-512 batch (`1` to `65536`) |
 
 Same-module definitions execute as bytecode inside `hscInterp` and yield on every jump, and every sample runs under a 64 MiB thread-local allocation limit. When testing precompiled external modules that may enter zero-allocation infinite loops, compile those provider modules with `-fno-omit-yields` so `System.Timeout.timeout` preempts them cleanly.
+
+## Opt-In GPU and AVX-512 Batch Falsifier (`-f+gpu`)
+
+By default (`-f-gpu`), `dependent-obs-eq` does not depend on `dependent-gpu`. Standard builds and CI environments run the bytecode Kleene evaluator with zero native backend dependencies.
+
+To enable batched GPU and AVX-512 falsification, build with `-f+gpu` (and enable native backends on `dependent-gpu` as needed):
+
+```sh
+cabal build dependent-obs-eq --constraint="dependent-obs-eq +gpu" --constraint="dependent-gpu +cuda +avx512"
+```
+
+Then enable the batch falsifier on a module with `-fplugin-opt`:
+
+```haskell
+{-# OPTIONS_GHC -fplugin=Dependent.Plugin.ObsEq #-}
+{-# OPTIONS_GHC -fplugin-opt=Dependent.Plugin.ObsEq:gpu-batch,gpu-probes=16384 #-}
+-- Or pin a specific backend:
+-- {-# OPTIONS_GHC -fplugin-opt=Dependent.Plugin.ObsEq:backend=cuda #-}
+-- {-# OPTIONS_GHC -fplugin-opt=Dependent.Plugin.ObsEq:backend=avx512 #-}
+-- {-# OPTIONS_GHC -fplugin-opt=Dependent.Plugin.ObsEq:backend=cpu #-}
+```
+
+When enabled, `Dependent.Plugin.ObsEq.GpuBatch` translates supported pure total Core expressions and certified `SourceTable` equations over `Word32`, `Int`, `Bool`, and Peano `Nat` types into a batched `Data.GPU.GoI` `FProg` and evaluates up to 65,536 deterministic probes in one device launch:
+
+- If any probe finds `lhs(x) /= rhs(x)`, the plugin decodes the failing input on the host and sends it directly to the standard Kleene confirmation and shrink loop. This eliminates false positives and preserves shrunk counterexample diagnostics.
+- If all probes agree on a bit-exact total goal (`partial-pct=0` over `Word32`, `Bool`, or Peano `Nat`), the plugin discharges the goal directly without bytecode execution.
+- If the goal uses unsupported constructs (partial `ObsBottom` demand probes, `IO`, polymorphic class constraints, `ObsDomain` overrides, Given guards, unsupported datatypes, or non-terminating loops), the plugin falls back transparently to the bytecode Kleene evaluator with no `UnivCo` changes.

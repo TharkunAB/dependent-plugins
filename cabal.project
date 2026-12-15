@@ -2,6 +2,7 @@ packages:
   dependent-obs-eq
   dependent-liquid-haskell-plugin
   dependent-eqsat
+  dependent-gpu-plugin
   dependent-ott
   dependent-xtt
   dependent-proof-search

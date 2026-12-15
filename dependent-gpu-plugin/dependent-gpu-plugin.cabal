@@ -1,0 +1,79 @@
+cabal-version: 3.4
+name: dependent-gpu-plugin
+version: 0.1.0.0
+synopsis: GHC Core plugin compiling logical Dependent Haskell functions to GPU GoI
+description:
+  @dependent-gpu-plugin@ provides a GHC Core-to-Core plugin
+  ('Dependent.Plugin.GoI') and logical-mode entry points ('Dependent.GoI')
+  that compile ordinary Dependent Haskell @%L@ functions at compile time into
+  static Geometry of Interaction and Lafont Interaction Net graphs executed
+  on @CUDA@, @AVX512@, @WebGPU@, certified @DeltaVM@, or pure @CPU@ via
+  @dependent-gpu@.
+
+  The plugin validates that each offloaded function sits inside the total,
+  pure logical subset (rejecting @IO@, partial errors, non-exhaustive
+  patterns, @VerdictNotTotal@ bindings, and @UnivCo@ casts at compile time),
+  preserves user @let@-sharing as Lafont @DUP@ fan-out, and splices a static
+  precompiled program with zero runtime re-compilation and zero @UnivCo@.
+
+homepage: https://github.com/TharkunAB/dependent-plugins
+bug-reports: https://github.com/TharkunAB/dependent-plugins/issues
+license: BSD-3-Clause
+license-file: LICENSE
+author: Matthias Pall Gissurarson
+maintainer: mpg@mpg.is
+copyright: 2026 Tharkun AB and Matthias Pall Gissurarson
+category: Dependent Types, Compiler Plugins, GPU
+build-type: Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+extra-source-files:
+  test/fixtures/NegIncomplete.hs
+  test/fixtures/NegPartial.hs
+  test/fixtures/NegPurePrimop.hs
+
+source-repository head
+  type: git
+  location: https://github.com/TharkunAB/dependent-plugins.git
+  subdir: dependent-gpu-plugin
+
+common warnings
+  ghc-options: -Wall
+  default-language: GHC2024
+
+library
+  import: warnings
+  hs-source-dirs: src
+  exposed-modules:
+    Dependent.GoI
+    Dependent.Plugin.GoI
+
+  other-modules:
+    Dependent.Plugin.GoI.Translate
+
+  build-depends:
+    base >=4.23 && <5,
+    containers >=0.6 && <0.9,
+    dependent-base >=0.1 && <0.2,
+    dependent-gpu >=0.1 && <0.2,
+    ghc >=10.1 && <10.3,
+
+test-suite dependent-gpu-plugin-test
+  import: warnings
+  type: exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is: Main.hs
+  other-modules:
+    GoIPluginTests
+
+  ghc-options: -rtsopts
+  build-depends:
+    base >=4.23 && <5,
+    dependent-base >=0.1 && <0.2,
+    dependent-gpu >=0.1 && <0.2,
+    dependent-gpu-plugin,
+    directory,
+    filepath,
+    process,

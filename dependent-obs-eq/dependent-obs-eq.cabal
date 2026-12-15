@@ -1,6 +1,6 @@
 cabal-version: 3.4
 name: dependent-obs-eq
-version: 0.2.0.0
+version: 0.2.1.0
 synopsis: Observational-equivalence typechecker plugin for Dependent Haskell
 description:
   @dependent-obs-eq@ provides a GHC typechecker plugin ('Dependent.Plugin.ObsEq')

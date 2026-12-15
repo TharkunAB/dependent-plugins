@@ -1,6 +1,6 @@
 cabal-version: 3.4
 name: dependent-gpu-plugin
-version: 0.1.0.0
+version: 0.1.0.1
 synopsis: GHC Core plugin compiling logical Dependent Haskell functions to GPU GoI
 description:
   @dependent-gpu-plugin@ provides a GHC Core-to-Core plugin

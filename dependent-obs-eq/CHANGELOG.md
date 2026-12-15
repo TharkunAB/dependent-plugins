@@ -1,5 +1,16 @@
 # Revision history for dependent-obs-eq
 
+## 0.2.1.0 -- 2026-12-15
+
+* Add opt-in `flag gpu` (`default: False`) enabling the
+  `Dependent.Plugin.ObsEq.GpuBatch` CUDA and AVX-512 batch Kleene falsification
+  backend via `dependent-gpu` (`>=0.2 && <0.3`), keeping default builds free of
+  `dependent-gpu` and `dependent-base` dependencies.
+* Add `-fplugin-opt=Dependent.Plugin.ObsEq:` options `gpu`, `gpu-batch`,
+  `backend=bytecode|auto|cuda|avx512|cpu`, and `gpu-probes=N`.
+* Update `README.md` overlay URLs to `https://dh-hackage.tharkun.se/` and
+  document `-f+gpu`.
+
 ## 0.2.0.0 -- 2026-11-26
 
 * Replace coupled `withObsEq*` / `obsEqWith` / `obsEqGen` combinators with

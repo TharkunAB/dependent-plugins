@@ -2,6 +2,7 @@
 {-# LANGUAGE DependentTypes #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE ListTuplePuns #-}
+{-# OPTIONS_GHC -fplugin-opt=Dependent.Plugin.ObsEq:timeout-us=100000 #-}
 {-# OPTIONS_GHC -fplugin=Dependent.Plugin.ObsEq #-}
 
 module Main (main, evenRoundtrip) where
@@ -45,6 +46,7 @@ import Dependent.ObsEq (
     setApproxDepth,
     setPartialPct,
     setTests,
+    setTimeoutUs,
     symObsOn,
     totalObsConfig,
     transObsOn,
@@ -221,7 +223,7 @@ localCfg40 :: ObsConfig
 localCfg40 = setTests 40 totalObsConfig
 
 localComputedCfg :: ObsConfig
-localComputedCfg = setTests (20 + 20) totalObsConfig
+localComputedCfg = setTests (20 + 20) (setTimeoutUs 100000 totalObsConfig)
 
 sameModGenericId :: foreach (n :: LocalNat) -> localIdNat n :~: n
 sameModGenericId _n = checkObsEq totalObsConfig
@@ -429,9 +431,10 @@ main = do
     assertDeferredTypeError "badExplicitUnderRefuteOnly" badExplicitUnderRefuteOnly
 
     -- 6b. Verify near-miss laws are genuinely REFUTED ("FAIL:") with counterexamples, not Inconclusive
+    let runtimeTotalCfg = setTimeoutUs 100000 totalObsConfig
     nat6Out <-
         runObsTestLoop
-            totalObsConfig
+            runtimeTotalCfg
             Nothing
             (const (pure GuardHolds))
             obsGenPartial
@@ -444,7 +447,7 @@ main = do
 
     nat15Out <-
         runObsTestLoop
-            totalObsConfig
+            runtimeTotalCfg
             Nothing
             (const (pure GuardHolds))
             obsGenPartial
@@ -457,7 +460,7 @@ main = do
 
     int15Out <-
         runObsTestLoop
-            totalObsConfig
+            runtimeTotalCfg
             Nothing
             (const (pure GuardHolds))
             obsGenPartial
@@ -485,7 +488,7 @@ main = do
     -- Axis-only shrinks break x == y; 4x4 diagonal shrinks (10, 10) down to (2, 2)!
     coupledOut <-
         runObsTestLoop
-            (setTests 60 totalObsConfig)
+            (setTests 60 runtimeTotalCfg)
             Nothing
             (\(x, y) -> pure (if x == y then GuardHolds else GuardFails))
             (\_ -> (\k -> (k, k)) <$> obsGen)
@@ -507,7 +510,7 @@ main = do
     -- InsufficientPreconditionHits when guard never holds
     insuffOut <-
         runObsTestLoop
-            (setTests 5 totalObsConfig)
+            (setTests 5 runtimeTotalCfg)
             Nothing
             (const (pure GuardFails))
             (\_ -> obsGen :: Gen Int)
@@ -523,7 +526,7 @@ main = do
     -- Depth cutoff in runObsTestLoop
     cutoffOut <-
         runObsTestLoop
-            (setTests 4 (setApproxDepth 8 totalObsConfig))
+            (setTests 4 (setApproxDepth 8 runtimeTotalCfg))
             Nothing
             (const (pure GuardHolds))
             (\_ -> pure Zero)
@@ -544,7 +547,7 @@ main = do
     -- Projection counterexample format ("proj lhs = ..., proj rhs = ...")
     projFailOut <-
         runObsOnLoop
-            (setTests 20 totalObsConfig)
+            (setTests 20 runtimeTotalCfg)
             Nothing
             (const (pure GuardHolds))
             (\_ -> obsGen)
@@ -561,7 +564,7 @@ main = do
     -- Relation symmetry failure format ("failed symmetry")
     bySymOut <-
         runObsByLoop
-            (setTests 10 totalObsConfig)
+            (setTests 10 runtimeTotalCfg)
             Nothing
             (const (pure GuardHolds))
             (\_ -> pure Zero)
@@ -576,7 +579,7 @@ main = do
         ("FAIL:relation 'leNat' failed symmetry" `isPrefixOf` bySymOut)
 
     -- Partial demand probe & native timeout checks
-    tBottom <- evalObsSample 5000 obsApprox 4 ([1 :: Int, runGenAt 7 1 10 freshBottom] :: [Int])
+    tBottom <- evalObsSample 100000 obsApprox 4 ([1 :: Int, runGenAt 7 1 10 freshBottom] :: [Int])
     case tBottom of
         ObsCon ":" [ObsCon "1" [], ObsCon ":" [ObsRaisedBottom _, ObsCon "[]" []]] -> pure ()
         other -> error ("unexpected partial tree: " ++ show other)

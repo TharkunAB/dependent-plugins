@@ -35,9 +35,14 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             build-essential curl libgmp-dev libnuma-dev libtinfo6 xz-utils z3
           aws --version
-          curl -fsSL https://downloads.haskell.org/~cabal/cabal-install-3.16.1.0/cabal-install-3.16.1.0-x86_64-linux-ubuntu24_04.tar.xz \
-            | sudo tar -xJ -C /usr/local/bin cabal
-          cabal --version
+          # Use a Cabal version that accepts the compiler's Setup library.
+          curl -fsSL https://downloads.haskell.org/~ghcup/unofficial-bindists/cabal/3.18.1.0/cabal-install-3.18.1.0-x86_64-linux-glibc.tar.xz \
+            -o "$RUNNER_TEMP/cabal.tar.xz"
+          echo "bbc0ce17dea6600d44293be8f74e14ddca833a24a4bcbf56f8bd11962c09ff4c  $RUNNER_TEMP/cabal.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/cabal-bin"
+          tar -xJf "$RUNNER_TEMP/cabal.tar.xz" -C "$RUNNER_TEMP/cabal-bin" cabal
+          echo "$RUNNER_TEMP/cabal-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/cabal-bin/cabal" --version
 
       - name: Restore cached dependent-ghc installation
         id: cache-ghc
@@ -76,7 +81,15 @@ jobs:
             cabal-store-${{ env.GHC_RELEASE_TAG }}-
 
       - name: Update Cabal repositories
-        run: cabal update
+        run: |
+          set -euo pipefail
+          # Cabal bootstraps all configured repositories before it filters updates.
+          # The signed Dependent Haskell overlay supplies the patches for these docs.
+          sed -i \
+            -e '/^repository head[.]hackage[.]ghc[.]haskell[.]org$/,/^$/d' \
+            -e '/^  head[.]hackage[.]ghc[.]haskell[.]org:merge,$/d' \
+            cabal.project
+          cabal update
 
       - name: Build Haddock documentation for all plugin packages
         run: |

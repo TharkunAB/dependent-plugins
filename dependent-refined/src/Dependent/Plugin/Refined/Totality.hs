@@ -247,7 +247,8 @@ hasUntrustedRules ctx fn rhs = do
             hscEnv
             (homeUnitId (hsc_home_unit hscEnv))
             (GWIB (moduleName thisModule) NotBoot)
-    strippedHeads <- visibleUnloadedSourceRuleHeads hscEnv False thisModule (tcg_src tcgEnv) orphans
+    -- The rules of each module count.
+    strippedHeads <- visibleUnloadedSourceRuleHeads hscEnv (\_ _ -> True) False thisModule (tcg_src tcgEnv) orphans
     let ruleEnv =
             emptyRuleEnv
                 { re_home_rules = homeRules

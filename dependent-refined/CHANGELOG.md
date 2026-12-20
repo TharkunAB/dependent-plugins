@@ -1,5 +1,10 @@
 # Revision history for dependent-refined
 
+## 0.2.1.1 -- 2026-12-20
+
+* Build with GHC 10.1.20261220, which can select the modules whose rewrite
+  rules count. The plugin still counts the rules of each module.
+
 ## 0.2.1.0 -- 2026-12-03
 
 * Check constructor measures (`measure=Type/Ctor:base+w@idx/...`), structural

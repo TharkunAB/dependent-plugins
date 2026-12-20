@@ -50,6 +50,7 @@ checkRequests args guts = do
         liftIO $
             visibleUnloadedSourceRuleHeads
                 hsc_env
+                (\_ _ -> True) -- The rules of each module count.
                 True
                 (mg_module guts)
                 (mg_hsc_src guts)

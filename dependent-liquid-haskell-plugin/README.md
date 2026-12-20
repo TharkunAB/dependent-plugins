@@ -6,7 +6,7 @@ The plugin lets Dependent Haskell programs discharge propositional equalities (`
 
 ## Primer: How Liquid Haskell bridges into Dependent Haskell
 
-Unlike OTT (`dependent-ott`) and XTT (`dependent-xtt`), which introduce new extensional or cubical equality types, `dependent-liquid-haskell-plugin` keeps GHC's standard `(:~:)` alongside first-class refinement subset values (`Refined a p`) and delegates proof obligations to Liquid Haskell's PLE and Z3 solver.
+`dependent-liquid-haskell-plugin` keeps GHC's standard `(:~:)` alongside first-class refinement subset values (`Refined a p`) and delegates proof obligations to Liquid Haskell's PLE and Z3 solver.
 
 The plugin uses a **two-phase `tcPlugin` + `typeCheckResultAction` architecture** (rather than `typeEvalPlugin`):
 

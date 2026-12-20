@@ -3,8 +3,6 @@ packages:
   dependent-liquid-haskell-plugin
   dependent-eqsat
   dependent-gpu-plugin
-  dependent-ott
-  dependent-xtt
   dependent-proof-search
   dependent-productivity
   dependent-refined

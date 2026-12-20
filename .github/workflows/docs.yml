@@ -105,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf _docs_stage && mkdir -p _docs_stage
-          for pkg_dir in dependent-obs-eq dependent-refined dependent-liquid-haskell-plugin dependent-eqsat dependent-gpu-plugin dependent-ott dependent-xtt dependent-proof-search dependent-productivity; do
+          for pkg_dir in dependent-obs-eq dependent-refined dependent-liquid-haskell-plugin dependent-eqsat dependent-gpu-plugin dependent-proof-search dependent-productivity; do
             cabal_file="${pkg_dir}/${pkg_dir}.cabal"
             ver=$(sed -n 's/^[Vv]ersion:[[:space:]]*//p' "$cabal_file" | head -n 1 | tr -d '\r')
             pkg_id="${pkg_dir}-${ver}"
